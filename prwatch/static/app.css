@@ -1,4 +1,4 @@
-/* Prwatch's identity, until it has a row in fieldkit's identities.json. */
+/* prwatch's identity, until it has a row in fieldkit's identities.json. */
 [data-app="prwatch"] {
   --accent: light-dark(#a82a63, #ff9ec4);
   --tile: #ff9ec4;
