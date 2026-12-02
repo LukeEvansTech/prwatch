@@ -22,10 +22,10 @@ It decides nothing and changes nothing outside its own database.
 
 ## Where the data comes from
 
-| Source | What | Setting |
-| --- | --- | --- |
-| GitHub REST API | open pull requests, their checks, how each ended, the lessons file | `PRWATCH_OWNERS`, `PRWATCH_GITHUB_TOKEN_<OWNER>`, `PRWATCH_LESSONS_REPO` |
-| VictoriaLogs | one record per pass (what it did, its report) and the sweep's run records | `PRWATCH_LOGS_URL`, `PRWATCH_LOOP` |
+| Source          | What                                                                      | Setting                                                                  |
+| --------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| GitHub REST API | open pull requests, their checks, how each ended, the lessons file        | `PRWATCH_OWNERS`, `PRWATCH_GITHUB_TOKEN_<OWNER>`, `PRWATCH_LESSONS_REPO` |
+| VictoriaLogs    | one record per pass (what it did, its report) and the sweep's run records | `PRWATCH_LOGS_URL`, `PRWATCH_LOOP`                                       |
 
 Each account needs its own token, named after it (`PRWATCH_GITHUB_TOKEN_ACME` for `acme`).
 There is no shared default: GitHub answers a search of an account a token cannot see with no

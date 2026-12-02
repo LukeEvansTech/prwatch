@@ -1,5 +1,7 @@
 """What the app must keep true, with GitHub and the log store stubbed."""
 
+# pylint: disable=unused-argument
+
 import json
 
 import pytest
@@ -121,7 +123,7 @@ def test_an_account_with_no_open_pull_requests_is_still_a_good_read(env):
 
 
 def test_an_account_without_a_token_is_reported_not_read(env, monkeypatch):
-    s, db, _ = env
+    _, db, _ = env
     monkeypatch.delenv("PRWATCH_GITHUB_TOKEN_ACME")
     monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_OTHER", "t" * 8)  # another account's token is not lent
     run_id = sweep.run(db, config.load())

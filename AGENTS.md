@@ -7,7 +7,7 @@ what it shows and how to run it; this file holds what the code does not say.
   sweep's records from the log store (`logs.py`) and its lessons file, and stores them.
   Pages: `web.py` and `templates/`. The scheduler, storage helpers, HTTP client and metrics
   come from `fieldkit`; change them there, not here.
-- The pass record's shape (README) is a contract with the sweep's own repository. Add fields;
+- The pass record's shape (in the readme) is a contract with the sweep's own repository. Add fields;
   never rename or remove one without changing both sides.
 - Deployed on a home cluster, which alerts on `prwatch_last_success_timestamp_seconds` from
   `GET /metrics`. The cluster runs the image of the latest `v*` tag: a merge to `main` deploys
@@ -31,6 +31,6 @@ what it shows and how to run it; this file holds what the code does not say.
   no path, query or header.
 - **Every form that changes state checks it came from this site** and answers 303.
 - **Nothing private in this repository.** Repository names, pull request titles and account
-  detail live in the database; tests use invented names and build any secret-looking value at
-  run time.
+  detail live in the database; tests use invented names and build any secret-looking value while
+  the test runs.
 - **Every scheduled pipeline alerts on the age of its last success**, not on errors or liveness.
