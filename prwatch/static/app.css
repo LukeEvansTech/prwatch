@@ -1,0 +1,36 @@
+/* Prwatch's identity, until it has a row in fieldkit's identities.json. */
+[data-app="prwatch"] {
+  --accent: light-dark(#a82a63, #ff9ec4);
+  --tile: #ff9ec4;
+}
+
+/* What the shared sheet does not carry yet. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  align-items: center;
+  margin-block: var(--space-sm);
+}
+
+.filters a[aria-current="true"] {
+  font-weight: var(--weight-strong);
+  text-decoration: underline;
+}
+
+.cmd {
+  display: block;
+  overflow-x: auto;
+  padding: var(--space-xs);
+  font-size: var(--text-xs);
+  white-space: pre;
+  user-select: all;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.tabs b {
+  margin-inline-start: var(--space-2xs);
+}

@@ -1,0 +1,44 @@
+{% extends "base.html" %}{% import "_macros.html" as m %}
+{% block title %}Pull requests{% endblock %}
+{% macro link(label, key, value) %}
+<a href="/prs?{% for k, v in f.items() %}{% if k != key and v %}{{ k }}={{ v | urlencode }}&amp;{% endif %}{% endfor %}{% if value %}{{ key }}={{ value | urlencode }}{% endif %}" aria-current="{{ 'true' if f[key] == value else 'false' }}">{{ label }}</a>
+{% endmacro %}
+{% block main %}
+<h1>Pull requests</h1>
+<p class="filters">
+  {{ link("All accounts", "owner", "") }}{% for o in owners %}{{ link(o, "owner", o) }}{% endfor %}
+  <span class="muted">·</span>
+  {{ link("Anyone's", "who", "") }}{{ link("Hand-written", "who", "hand-written") }}{{ link("The loop's", "who", "loop") }}
+  <span class="muted">·</span>
+  {{ link("Any checks", "checks", "") }}{{ link("Failing", "checks", "red") }}{{ link("Running", "checks", "pending") }}{{ link("Passing", "checks", "green") }}
+</p>
+<section class="panel">
+  <header><h2><span class="num">{{ prs | length }}</span> of <span class="num">{{ total }}</span> open</h2></header>
+  {% if prs %}
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr><th>Pull request</th><th>Opened</th><th>Checks</th><th>Whose</th><th>Last done by the loop</th></tr>
+      </thead>
+      <tbody>
+        {% for p in prs %}
+        <tr>
+          <td>
+            <a href="{{ p['url'] | github_url }}">{{ p["repo"] }}#{{ p["number"] }}</a>
+            {% if p["draft"] %}<span class="badge">Draft</span>{% endif %}
+            <br /><a class="muted" href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["title"] }}</a>
+          </td>
+          <td class="num" data-label="Opened">{{ p["created"] | ago }}</td>
+          <td data-label="Checks">{{ m.checks(p["checks"], p["failing"]) }}{% if p["mergeable"] == "dirty" %} <span class="badge bad">Conflict</span>{% endif %}</td>
+          <td data-label="Whose">{{ p | whose }}<br /><span class="muted">{{ p["author"] }}</span></td>
+          <td data-label="Last done">{{ p["last_action"] or "" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="state"><h3>No open pull requests{% if total %} match{% endif %}</h3></div>
+  {% endif %}
+</section>
+{% endblock %}

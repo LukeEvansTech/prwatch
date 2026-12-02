@@ -1,0 +1,105 @@
+"""Reads from the GitHub REST API. Nothing here writes. Every function raises on a failed
+read (``net.RequestError`` or ``ValueError``): the caller must never take a failure for an
+empty answer."""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any
+
+from fieldkit import net
+
+API = "https://api.github.com"
+PAGE = 100
+MAX_PAGES = 10  # the search API stops at 1,000 results
+
+
+def _get(path: str, token: str, **params: Any) -> Any:
+    r = net.request(
+        "GET",
+        f"{API}/{path}",
+        params=params or None,
+        bearer=token,
+        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+    )
+    return json.loads(r.body)
+
+
+def open_prs(owner: str, token: str) -> list[dict]:
+    """Every open pull request in every repository of one account the token can read."""
+    out: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        got = _get(
+            "search/issues", token, q=f"is:pr is:open user:{owner}", per_page=PAGE, page=page
+        )
+        if got.get("incomplete_results"):
+            raise ValueError("GitHub returned an incomplete search")
+        for i in got["items"]:
+            out.append(
+                {
+                    "repo": i["repository_url"].split("/repos/", 1)[1],
+                    "number": int(i["number"]),
+                    "title": i["title"],
+                    "author": i["user"]["login"],
+                    "url": i["html_url"],
+                    "draft": bool(i.get("draft")),
+                    "created": i["created_at"],
+                    "updated": i["updated_at"],
+                }
+            )
+        if len(out) >= int(got["total_count"]) or not got["items"]:
+            return out
+    raise ValueError("more open pull requests than one search can list")
+
+
+def pull(repo: str, number: int, token: str) -> dict:
+    """One pull request: its head, whether it merges cleanly, and how it ended if it has."""
+    p = _get(f"repos/{repo}/pulls/{number}", token)
+    return {
+        "head_ref": p["head"]["ref"],
+        "head_sha": p["head"]["sha"],
+        "same_repo": bool(p["head"]["repo"])
+        and p["head"]["repo"]["full_name"] == p["base"]["repo"]["full_name"],
+        "mergeable": p.get("mergeable_state") or "",
+        "draft": bool(p.get("draft")),
+        "state": "merged" if p.get("merged") else p["state"],
+        "closed_at": p.get("closed_at") or "",
+        "merged_by": (p.get("merged_by") or {}).get("login", ""),
+        "title": p["title"],
+    }
+
+
+BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"}
+
+
+def checks(repo: str, sha: str, token: str) -> tuple[str, str]:
+    """The state of a commit's check runs and statuses: ('green' | 'red' | 'pending' | 'none',
+    the failing names). shortcut: every check counts, required or not, and only the first 100
+    of each kind are read; the loop's own verdict (required rows, soak, plans) is shown beside
+    it when the loop has looked at the pull request."""
+    try:
+        runs = _get(f"repos/{repo}/commits/{sha}/check-runs", token, per_page=PAGE)["check_runs"]
+    except net.StatusError as e:
+        if e.status != 403:
+            raise
+        # shortcut: a personal token cannot read check runs in a private repository (only a
+        # GitHub App can), so read the workflow runs instead; checks other apps post are then
+        # not counted. Goes away when the app reads through a GitHub App.
+        got = _get(f"repos/{repo}/actions/runs", token, head_sha=sha, per_page=PAGE)
+        runs = got["workflow_runs"]
+    status = _get(f"repos/{repo}/commits/{sha}/status", token, per_page=PAGE)["statuses"]
+    failing = [r["name"] for r in runs if r["conclusion"] in BAD]
+    failing += [s["context"] for s in status if s["state"] in BAD]
+    waiting = [r for r in runs if r["status"] != "completed"]
+    waiting += [s for s in status if s["state"] == "pending"]
+    if failing:
+        return "red", ", ".join(sorted(set(failing)))
+    if waiting:
+        return "pending", ""
+    return ("green", "") if runs or status else ("none", "")
+
+
+def text_file(repo: str, path: str, token: str) -> str:
+    got = _get(f"repos/{repo}/contents/{path}", token)
+    return base64.b64decode(got["content"]).decode("utf-8")

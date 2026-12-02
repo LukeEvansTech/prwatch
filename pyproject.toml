@@ -1,0 +1,9 @@
+[project]
+name = "prwatch"
+version = "0.1.0"
+description = "Pull request dashboard: open pull requests, what needs a person, and the history of an automated sweep"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
