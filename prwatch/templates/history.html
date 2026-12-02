@@ -1,0 +1,58 @@
+{% extends "base.html" %}{% import "_macros.html" as m %}
+{% block title %}History{% endblock %}
+{% block main %}
+<h1>History</h1>
+<p class="filters">
+  <a href="/history" aria-current="{{ 'true' if not f['action'] else 'false' }}">Everything</a>
+  {% for a in actions %}<a href="/history?action={{ a }}{% if f['repo'] %}&amp;repo={{ f['repo'] | urlencode }}{% endif %}{% if f['package'] %}&amp;package={{ f['package'] | urlencode }}{% endif %}" aria-current="{{ 'true' if f['action'] == a else 'false' }}">{{ a | capitalize }}</a>{% endfor %}
+</p>
+{% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
+<section class="panel">
+  <header><h2>What the loop did</h2></header>
+  {% if acts %}
+  <div class="scroll">
+    <table>
+      <thead><tr><th>When</th><th>Pull request</th><th>Done</th><th>Why</th><th>Bump</th><th>Ended</th></tr></thead>
+      <tbody>
+        {% for a in acts %}
+        <tr>
+          <td class="num" data-label="When">{{ a["time"][:16] | replace("T", " ") }}</td>
+          <td><a href="/pr/{{ a['repo'] }}/{{ a['pr'] }}">{{ a["repo"] }}#{{ a["pr"] }}</a><br /><span class="muted">{{ a["title"] or "" }}</span></td>
+          <td data-label="Done">{{ m.action(a["action"]) }}</td>
+          <td data-label="Why">{{ a["why"] }}{% if a["deploy"] %}<br /><span class="muted">Deploy: {{ a["deploy"] }}</span>{% endif %}</td>
+          <td data-label="Bump">{% if a["package"] %}<a href="/history?package={{ a['package'] | urlencode }}">{{ a["package"] }}</a> <span class="num">{{ a["from_v"] }} → {{ a["to_v"] }}</span>{% endif %}</td>
+          <td data-label="Ended">{% if a["state"] and a["state"] != "open" %}{{ m.state(a["state"]) }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="row">
+    {% if n > 1 %}<a class="btn" href="/history?n={{ n - 1 }}{% for k, v in f.items() %}{% if v %}&amp;{{ k }}={{ v | urlencode }}{% endif %}{% endfor %}">Newer</a>{% endif %}
+    {% if more %}<a class="btn" href="/history?n={{ n + 1 }}{% for k, v in f.items() %}{% if v %}&amp;{{ k }}={{ v | urlencode }}{% endif %}{% endfor %}">Older</a>{% endif %}
+  </p>
+  {% else %}
+  <div class="state"><h3>Nothing on record yet</h3><p class="muted">Each pass of the loop adds what it did to every pull request it touched.</p></div>
+  {% endif %}
+</section>
+{% if ended %}
+<section class="panel">
+  <header><h2>Ended without the loop</h2></header>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Pull request</th><th>Ended</th><th>When</th><th>By</th></tr></thead>
+      <tbody>
+        {% for p in ended %}
+        <tr>
+          <td><a href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["repo"] }}#{{ p["number"] }}</a><br /><span class="muted">{{ p["title"] }}</span></td>
+          <td data-label="Ended">{{ m.state(p["state"]) }}</td>
+          <td class="num" data-label="When">{{ p["closed_at"] | ago }}</td>
+          <td data-label="By">{{ p["merged_by"] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

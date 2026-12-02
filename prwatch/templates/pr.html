@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% import "_macros.html" as m %}
+{% block title %}{{ repo }}#{{ number }}{% endblock %}
+{% block main %}
+<h1>{{ repo }}#{{ number }}</h1>
+{% if pr %}
+<p>{{ pr["title"] }}</p>
+<p class="row">
+  {{ m.state(pr["state"]) }} {{ m.checks(pr["checks"], pr["failing"]) }}
+  <span class="muted">{{ pr | whose }}, by {{ pr["author"] }}, opened {{ pr["created"] | ago }}{% if pr["merged_by"] %}, merged by {{ pr["merged_by"] }}{% endif %}</span>
+</p>
+{% if pr["failing"] %}<p>Failing: {{ pr["failing"] }}</p>{% endif %}
+<p><a class="btn primary" href="{{ pr['url'] | github_url }}">Open pull request</a></p>
+{% else %}
+<p class="muted">The loop acted on this pull request, but it has not been read from GitHub.</p>
+{% endif %}
+<section class="panel">
+  <header><h2>What the loop did</h2></header>
+  {% for a in acts %}
+  <div class="item">
+    <div>
+      <b>{{ m.action(a["action"]) }} <span class="num">{{ a["time"][:16] | replace("T", " ") }}</span></b>
+      <p>{{ a["why"] }}</p>
+      {% if a["package"] %}<small><a href="/history?package={{ a['package'] | urlencode }}">{{ a["package"] }}</a> {{ a["from_v"] }} → {{ a["to_v"] }}{% if a["major"] %} · major{% endif %}</small>{% endif %}
+      {% if a["verdict"] %}<small>Verdict: {{ a["verdict"] }}</small>{% endif %}
+      {% if a["deploy"] %}<small>Deploy: {{ a["deploy"] }}</small>{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="state"><h3>The loop has not acted on this one</h3></div>
+  {% endfor %}
+</section>
+{% endblock %}

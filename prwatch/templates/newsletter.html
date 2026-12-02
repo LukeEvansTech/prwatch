@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% import "_macros.html" as m %}
+{% block title %}{{ report.get("date") or "Newsletter" }}{% endblock %}
+{% block main %}
+<h1>{{ report.get("date") or when[:10] }}</h1>
+{{ m.report_body(report) }}
+<section class="panel">
+  <header><h2>Hand-written pull requests</h2></header>
+  {% for h in report.get("handwritten") or [] %}
+  <div class="item">
+    <div>
+      <b>{% if h.get("url") | github_url %}<a href="{{ h['url'] | github_url }}">{{ h.get("title") }}</a>{% else %}{{ h.get("title") }}{% endif %}</b>
+      <small>{% if h.get("age_days") is not none %}{{ h["age_days"] }} days old{% endif %}{% if h.get("checks") %} · checks {{ h["checks"] }}{% endif %}{% if h.get("open_threads") %} · {{ h["open_threads"] }} review comments{% endif %}</small>
+    </div>
+  </div>
+  {% else %}
+  <div class="state"><h3>None open</h3></div>
+  {% endfor %}
+</section>
+{% if report.get("footer") %}<p class="muted">{{ report["footer"] }}</p>{% endif %}
+{% endblock %}

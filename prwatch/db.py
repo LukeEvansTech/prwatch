@@ -1,0 +1,88 @@
+"""The app's schema. The run ledger comes from fieldkit."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from fieldkit import runs
+from fieldkit.db import DB, KV
+
+SCHEMA = runs.SCHEMA + KV + """
+-- Every pull request ever seen, open or not. state: open, merged, closed.
+CREATE TABLE IF NOT EXISTS prs (
+    repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    url TEXT NOT NULL,
+    head_ref TEXT NOT NULL DEFAULT '',
+    head_sha TEXT NOT NULL DEFAULT '',
+    same_repo INTEGER NOT NULL DEFAULT 1,
+    draft INTEGER NOT NULL DEFAULT 0,
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    checks TEXT NOT NULL DEFAULT '',
+    failing TEXT NOT NULL DEFAULT '',
+    mergeable TEXT NOT NULL DEFAULT '',
+    closed_at TEXT NOT NULL DEFAULT '',
+    merged_by TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+CREATE INDEX IF NOT EXISTS prs_state ON prs (state);
+-- One row per pass of the loop: what it published. id is the loop's run id.
+CREATE TABLE IF NOT EXISTS passes (
+    id TEXT PRIMARY KEY,
+    time TEXT NOT NULL,
+    report TEXT NOT NULL
+);
+-- What a pass did to one pull request.
+CREATE TABLE IF NOT EXISTS actions (
+    pass_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    time TEXT NOT NULL,
+    repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
+    pr INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    why TEXT NOT NULL,
+    package TEXT NOT NULL DEFAULT '',
+    from_v TEXT NOT NULL DEFAULT '',
+    to_v TEXT NOT NULL DEFAULT '',
+    major INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT '',
+    deploy TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (pass_id, idx)
+);
+CREATE INDEX IF NOT EXISTS actions_pr ON actions (repo, pr);
+CREATE INDEX IF NOT EXISTS actions_package ON actions (package);
+-- The loop's own run records (start and finish merged), kept past the log store's retention.
+CREATE TABLE IF NOT EXISTS loop_runs (
+    run TEXT PRIMARY KEY,
+    started TEXT NOT NULL DEFAULT '',
+    finished TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    covered TEXT NOT NULL DEFAULT '',
+    blocked TEXT NOT NULL DEFAULT '',
+    needs_human TEXT NOT NULL DEFAULT '',
+    duration_s INTEGER NOT NULL DEFAULT 0,
+    every_s INTEGER NOT NULL DEFAULT 0,
+    max_age_s INTEGER NOT NULL DEFAULT 0,
+    session TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def migrate(c: sqlite3.Connection) -> None:
+    """Columns added after the first release go here, one ``add_column`` each."""
+    del c
+
+
+def open_db(path: Path) -> DB:
+    db = DB(path, SCHEMA, migrate)
+    with runs.only(db):  # marks a sweep a restart cut off, unless one is alive right now
+        pass
+    return db

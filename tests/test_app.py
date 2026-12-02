@@ -1,0 +1,383 @@
+"""What the app must keep true, with GitHub and the log store stubbed."""
+
+# pylint: disable=unused-argument
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from fieldkit import net, runs
+from prwatch import config, github, sweep
+from prwatch.db import open_db
+from prwatch.web import ago, create_app, github_url, lesson_blocks
+
+OWNER = "acme"
+
+
+def found(n, title="Bump widget to 2"):
+    return {
+        "repo": f"{OWNER}/shop",
+        "number": n,
+        "title": title,
+        "author": "renovate[bot]",
+        "url": f"https://github.com/{OWNER}/shop/pull/{n}",
+        "draft": False,
+        "created": "2026-01-01T00:00:00Z",
+        "updated": "2026-01-01T00:00:00Z",
+    }
+
+
+def record(run="run-1", actions=None, report=None):
+    body = {"actions": actions or [], "report": report or {"date": "2026-01-02"}}
+    return {"_time": "2026-01-02T06:40:00Z", "id": run, "pass": json.dumps(body)}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    for name in list(__import__("os").environ):
+        if name.startswith("PRWATCH_") or name in ("APPRISE_URLS", "APP_VERSION"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PRWATCH_DATA", str(tmp_path))
+    monkeypatch.setenv("PRWATCH_OWNERS", OWNER)
+    monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_ACME", "t" * 8)  # not a real token's shape
+    monkeypatch.setenv("PRWATCH_LOGS_URL", "http://logs.example.test")
+    s = config.load()
+    state = {"open": [found(1), found(2)], "ended": {}, "passes": [], "runs": [], "logs": True}
+
+    def open_prs(owner, token):
+        if state["open"] is None:
+            raise TimeoutError("GitHub down")
+        return [dict(p) for p in state["open"]]
+
+    def pull(repo, number, token):
+        end = state["ended"].get(number)
+        if end == "error":
+            raise TimeoutError("GitHub down")
+        return {
+            "repo": state.get("renamed", repo),
+            "head_ref": "renovate/widget",
+            "head_sha": "abc",
+            "same_repo": True,
+            "mergeable": "clean",
+            "draft": False,
+            "state": end or "open",
+            "closed_at": "2026-01-03T00:00:00Z" if end else "",
+            "merged_by": "someone" if end == "merged" else "",
+            "title": "Bump widget to 2",
+        }
+
+    def logs_or_fail(key):
+        def read(*args):
+            if not state["logs"]:
+                raise TimeoutError("log store down")
+            return state[key]
+
+        return read
+
+    monkeypatch.setattr(sweep.github, "open_prs", open_prs)
+    monkeypatch.setattr(sweep.github, "pull", pull)
+    monkeypatch.setattr(sweep.github, "checks", lambda *a: ("green", ""))
+    monkeypatch.setattr(sweep.logs, "passes", logs_or_fail("passes"))
+    monkeypatch.setattr(sweep.logs, "loop_runs", logs_or_fail("runs"))
+    return s, open_db(s.common.db_path), state
+
+
+def states(db):
+    return {r["number"]: r["state"] for r in db.all("SELECT number, state FROM prs")}
+
+
+def test_a_pull_request_gone_from_the_open_list_gets_the_outcome_github_gives(env):
+    s, db, state = env
+    sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "open"}
+    state["open"], state["ended"] = [found(1)], {2: "merged"}
+    sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "merged"}
+    assert db.one("SELECT merged_by FROM prs WHERE number = 2")["merged_by"] == "someone"
+
+
+def test_a_failed_read_closes_nothing_and_is_not_a_success(env):
+    s, db, state = env
+    sweep.run(db, s)
+    before = runs.last_success(db, sweep.DELIVERED)
+    assert before > 0
+    state["open"] = None
+    run_id = sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "open"}
+    assert db.one("SELECT status FROM runs WHERE id = ?", run_id)["status"] == "partial"
+    assert runs.last_success(db, sweep.DELIVERED) == before
+
+
+def test_an_outcome_that_cannot_be_read_leaves_the_pull_request_open(env):
+    s, db, state = env
+    sweep.run(db, s)
+    state["open"], state["ended"] = [found(1)], {2: "error"}
+    sweep.run(db, s)
+    assert states(db)[2] == "open"
+
+
+def test_an_account_with_no_open_pull_requests_is_still_a_good_read(env):
+    s, db, state = env
+    state["open"] = []
+    sweep.run(db, s)
+    assert runs.last_success(db, sweep.DELIVERED) > 0
+
+
+def test_an_account_without_a_token_is_reported_not_read(env, monkeypatch):
+    _, db, _ = env
+    monkeypatch.delenv("PRWATCH_GITHUB_TOKEN_ACME")
+    monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_OTHER", "t" * 8)  # another account's token is not lent
+    run_id = sweep.run(db, config.load())
+    row = db.one("SELECT error FROM run_sources WHERE run_id = ? AND name LIKE 'github:%'", run_id)
+    assert "no token" in row["error"]
+    assert runs.last_success(db, sweep.DELIVERED) == 0
+
+
+def test_a_pass_published_twice_is_stored_once_and_a_bad_record_is_skipped(env):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "green patch bump"}
+    state["passes"] = [record(actions=[act]), record(actions=[act]), {"_time": "x", "pass": "{"}]
+    run_id = sweep.run(db, s)
+    assert db.one("SELECT COUNT(*) n FROM passes")["n"] == 1
+    assert db.one("SELECT COUNT(*) n FROM actions")["n"] == 1
+    assert db.one(
+        "SELECT partial FROM run_sources WHERE run_id = ? AND name = 'loop records'", run_id
+    )["partial"]
+
+
+def test_start_and_finish_records_become_one_run(env):
+    s, db, state = env
+    state["runs"] = [
+        {"_time": "2026-01-02T06:30:00Z", "run": "r1", "event": "start", "every_s": "21600"},
+        {
+            "_time": "2026-01-02T06:40:00Z",
+            "run": "r1",
+            "event": "finish",
+            "outcome": "changed",
+            "_msg": "merged 1",
+            "duration_s": "600",
+        },
+        {"_time": "2026-01-02T07:00:00Z", "run": "r2", "event": "retire"},
+    ]
+    sweep.run(db, s)
+    rows = db.all("SELECT * FROM loop_runs")
+    assert len(rows) == 1
+    assert (rows[0]["started"][:16], rows[0]["outcome"], rows[0]["duration_s"]) == (
+        "2026-01-02T06:30",
+        "changed",
+        600,
+    )
+
+
+def test_pages_render_and_only_github_links_become_links(env):
+    s, db, state = env
+    report = {
+        "date": "2026-01-02",
+        "headline": "One thing needs you",
+        "needs_you": [
+            {
+                "title": "shop#1 plan changes",
+                "url": "javascript:alert(1)",
+                "why": "<script>x</script>",
+                "actions": [{"label": "Open", "url": f"https://github.com/{OWNER}/shop/pull/1"}],
+                "command": "gh pr merge 1",
+            }
+        ],
+    }
+    act = {
+        "repo": f"{OWNER}/shop",
+        "pr": 1,
+        "action": "fixed",
+        "why": "renamed a key",
+        "package": "widget",
+    }
+    state["passes"] = [record(actions=[act], report=report)]
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db))
+    home = client.get("/").text
+    assert "shop#1 plan changes" in home and "gh pr merge 1" in home
+    assert "javascript:" not in home and "<script>x" not in home
+    for path in (
+        "/prs",
+        "/prs?who=loop&checks=green",
+        "/history",
+        "/history?package=widget",
+        f"/pr/{OWNER}/shop/1",
+        "/runs",
+        "/newsletters",
+        "/newsletters/run-1",
+        "/lessons",
+    ):
+        assert client.get(path).status_code == 200, path
+    assert "widget" in client.get("/lessons").text
+    assert client.get(f"/pr/{OWNER}/shop/99").status_code == 404
+    assert client.get("/health").json()["ok"] is True
+    assert "prwatch_last_success_timestamp_seconds" in client.get("/metrics").text
+
+
+def test_read_now_refuses_another_sites_form(env):
+    s, db, _ = env
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    assert client.post("/sweep", headers={"origin": "https://evil.example"}).status_code == 403
+    assert client.post("/sweep", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert client.post("/sweep", headers={"origin": "http://testserver"}).status_code == 303
+
+
+def test_small_helpers():
+    assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")
+    assert ago("2020-01-01 06:40:00").endswith("days ago") and ago("nonsense") == ""
+    assert github_url("https://github.com/a/b") and not github_url("https://github.com.evil/x")
+    assert lesson_blocks("# T\n\n## Repo\n- one\nplain") == [
+        ("h1", "T"),
+        ("h2", "Repo"),
+        ("li", "one"),
+        ("p", "plain"),
+    ]
+
+
+def test_settings_never_show_a_token(env):
+    assert "tttt" not in repr(env[0])
+
+
+def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypatch):
+    def get(path, token, **params):
+        if path.endswith("/check-runs"):
+            e = net.StatusError("GET api.github.com: HTTP 403")
+            e.status = 403
+            raise e
+        if path.endswith("/actions/runs"):
+            return {
+                "workflow_runs": [{"name": "ci", "status": "completed", "conclusion": "failure"}]
+            }
+        return {"statuses": []}
+
+    monkeypatch.setattr(github, "_get", get)
+    assert github.checks("acme/shop", "abc", "x") == ("red", "ci")
+
+
+def test_a_pass_with_a_report_in_the_wrong_shape_is_not_stored(env):
+    s, db, state = env
+    bad = [None, {"needs_you": "x"}, {"needs_you": [1]}, {"majors": [{"actions": "x"}]}]
+    state["passes"] = [
+        {
+            "_time": "2026-01-02T06:40:00Z",
+            "id": f"bad-{n}",
+            "pass": json.dumps({"actions": [], "report": r}),
+        }
+        for n, r in enumerate(bad)
+    ]
+    sweep.run(db, s)
+    assert db.one("SELECT COUNT(*) n FROM passes")["n"] == 0
+    assert TestClient(create_app(s, db)).get("/").status_code == 200
+
+
+def test_checks_are_unknown_when_they_could_not_be_read(env, monkeypatch):
+    s, db, _ = env
+    sweep.run(db, s)
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == "green"
+
+    def refused(*args):
+        raise TimeoutError("GitHub down")
+
+    monkeypatch.setattr(sweep.github, "checks", refused)
+    sweep.run(db, s)
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == ""
+    assert "read in part" in TestClient(create_app(s, db)).get("/prs").text
+
+
+def test_a_pull_request_the_search_still_lists_takes_the_state_its_own_read_gives(env):
+    s, db, state = env
+    state["ended"] = {2: "merged"}
+    sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "merged"}
+
+
+def test_a_source_that_was_not_read_is_named_on_the_page(env):
+    s, db, state = env
+    state["logs"] = False
+    sweep.run(db, s)
+    assert "loop records: not read" in TestClient(create_app(s, db)).get("/").text
+
+
+def test_a_known_outcome_survives_a_failed_read_of_a_pull_request_still_listed(env):
+    s, db, state = env
+    state["ended"] = {2: "merged"}
+    sweep.run(db, s)
+    state["ended"] = {2: "error"}
+    sweep.run(db, s)
+    assert states(db)[2] == "merged"
+
+
+def test_account_names_ignore_case(env, monkeypatch):
+    s, db, _ = env
+    assert s.token("ACME") == s.token("acme") != ""
+    sweep.run(db, s)
+    assert "shop#1" in TestClient(create_app(s, db)).get("/prs?owner=ACME").text
+
+
+def test_a_stale_check_is_not_a_pass(monkeypatch):
+    def get(path, token, **params):
+        if path.endswith("/check-runs"):
+            return {"check_runs": [{"name": "ci", "status": "completed", "conclusion": "stale"}]}
+        return {"statuses": []}
+
+    monkeypatch.setattr(github, "_get", get)
+    assert github.checks("acme/shop", "abc", "x")[0] == "red"
+
+
+def test_the_last_action_of_a_pass_is_the_one_shown(env):
+    s, db, state = env
+    acts = [
+        {"repo": f"{OWNER}/shop", "pr": 1, "action": a, "why": a + " it"}
+        for a in ("fixed", "handed-over")
+    ]
+    state["passes"] = [record(actions=acts)]
+    sweep.run(db, s)
+    assert "handed-over: handed-over it" in TestClient(create_app(s, db)).get("/prs").text
+
+
+def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    state["passes"], state["renamed"] = [], f"{OWNER}/store"
+    state["open"] = [{**found(1), "repo": f"{OWNER}/store"}]
+    sweep.run(db, s)
+    assert [r["repo"] for r in db.all("SELECT repo FROM prs WHERE number = 1")] == [
+        f"{OWNER}/store"
+    ]
+    assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+    state["passes"] = [record(actions=[act])]  # the log store still names the old repository
+    sweep.run(db, s)
+    assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+
+
+def test_repository_names_ignore_case_and_the_lessons_account_has_its_token(env, monkeypatch):
+    s, db, state = env
+    act = {"repo": f"{OWNER.upper()}/Shop", "pr": 1, "action": "merged", "why": "ok"}
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    assert "merged: ok" in TestClient(create_app(s, db)).get("/prs").text
+    monkeypatch.setenv("PRWATCH_LESSONS_REPO", "Notes/lessons")
+    monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_NOTES", "n" * 8)
+    assert config.load().token("notes") == "n" * 8
+
+
+def test_a_repository_moved_to_an_unwatched_account_keeps_its_name_and_gets_its_outcome(env):
+    s, db, state = env
+    sweep.run(db, s)
+    state["open"], state["renamed"] = [], "elsewhere/mall"
+    sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "open"}
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == ""  # not read this time
+    state["open"] = [found(1)]  # listed again, by now under another account's name
+    sweep.run(db, s)
+    assert db.one("SELECT COUNT(*) n FROM prs")["n"] == 2
+    state["open"] = []
+    state["ended"] = {1: "merged", 2: "closed"}
+    sweep.run(db, s)
+    assert {(r["repo"], r["number"], r["state"]) for r in db.all("SELECT * FROM prs")} == {
+        (f"{OWNER}/shop", 1, "merged"),
+        (f"{OWNER}/shop", 2, "closed"),
+    }

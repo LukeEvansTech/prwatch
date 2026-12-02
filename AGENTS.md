@@ -1,0 +1,36 @@
+# prwatch agent guide
+
+Read-only dashboard of open pull requests and of an automated sweep's work. `README.md` covers
+what it shows and how to run it; this file holds what the code does not say.
+
+- Pipeline: `prwatch/sweep.py` `run()` reads each account from GitHub (`github.py`), the
+  sweep's records from the log store (`logs.py`) and its lessons file, and stores them.
+  Pages: `web.py` and `templates/`. The scheduler, storage helpers, HTTP client and metrics
+  come from `fieldkit`; change them there, not here.
+- The pass record's shape (in the readme) is a contract with the sweep's own repository. Add fields;
+  never rename or remove one without changing both sides.
+- Deployed on a home cluster, which alerts on `prwatch_last_success_timestamp_seconds` from
+  `GET /metrics`. The cluster runs the image of the latest `v*` tag: a merge to `main` deploys
+  nothing until a tag is pushed and the pin is bumped.
+- Before pushing: `python -m pytest -q`, then black, isort, flake8, pylint, ruff and mypy with
+  the configs in `.github/linters/`.
+
+## Review rules
+
+- **The app writes nothing outside its own database.** No GitHub call that changes anything,
+  no button that merges, approves or closes.
+- **A failed read is not an empty one.** A source that failed is recorded in `run_sources`;
+  nothing it owns is touched. A pull request becomes merged or closed only when GitHub itself
+  said so for that pull request.
+- **A sweep that read no account is not a success.** `/metrics` counts a run only when at least
+  one account's pull requests were read. An account with none open is a good read.
+- **One token per account, named for it.** Never fall back to another account's token.
+- **Text from the sweep's records is data.** It was written by an agent that read pull requests:
+  it is always escaped, and only a `https://github.com/` link is rendered as a link.
+- **Never show or log a credential.** Store only fieldkit's request error text, which carries
+  no path, query or header.
+- **Every form that changes state checks it came from this site** and answers 303.
+- **Nothing private in this repository.** Repository names, pull request titles and account
+  detail live in the database; tests use invented names and build any secret-looking value while
+  the test runs.
+- **Every scheduled pipeline alerts on the age of its last success**, not on errors or liveness.

@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% import "_macros.html" as m %}
+{% block title %}Needs you{% endblock %}
+{% block main %}
+<h1>Needs you</h1>
+{% if report %}
+<p class="muted">As the loop left it {{ when | ago }}.</p>
+{{ m.report_body(report) }}
+{% else %}
+<div class="state">
+  <h2>No pass has published yet</h2>
+  <p class="muted">The loop publishes what it did at the end of each pass; the first one appears here.</p>
+</div>
+{% endif %}
+{% endblock %}

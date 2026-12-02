@@ -1,0 +1,57 @@
+"""Settings from the environment. Every value has a default that works on a laptop."""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+
+from fieldkit import net
+from fieldkit.config import Common, env_str
+
+# PRs by these authors, and PRs on a branch with one of these prefixes in the repository
+# itself, are the automated sweep's to work; every other PR is hand-written.
+BOTS = ("renovate[bot]", "dependabot[bot]", "github-actions[bot]")
+PREFIXES = ("prwatch/", "prsweep/")
+
+
+@dataclass(frozen=True)
+class Settings:
+    common: Common
+    schedule: str
+    owners: tuple[str, ...]
+    tokens: dict[str, str] = field(repr=False)  # owner -> read-only GitHub token
+    logs_url: str = ""
+    loop: str = "prwatch"
+    lessons_repo: str = ""
+    lessons_path: str = ""
+
+    def token(self, owner: str) -> str:
+        return self.tokens.get(owner.lower(), "")  # GitHub account names ignore case
+
+
+def _token(owner: str) -> str:
+    """PRWATCH_GITHUB_TOKEN_<OWNER>. There is no shared default on purpose: GitHub answers a
+    search of an account the token cannot see with no results, not an error, so a token lent
+    to the wrong account would read as "no open pull requests"."""
+    return os.environ.get(
+        "PRWATCH_GITHUB_TOKEN_" + re.sub(r"[^A-Z0-9]", "_", owner.upper()), ""
+    ).strip()
+
+
+def load() -> Settings:
+    owners = tuple(o.strip() for o in env_str("PRWATCH_OWNERS").split(",") if o.strip())
+    lessons = env_str("PRWATCH_LESSONS_REPO")
+    s = Settings(
+        common=Common.load("PRWATCH"),
+        schedule=env_str("PRWATCH_SCHEDULE", "*/15 * * * *"),
+        owners=owners,
+        # The lessons file may live in an account whose pull requests are not watched.
+        tokens={o.lower(): _token(o) for o in {*owners, lessons.split("/", 1)[0]} if o},
+        logs_url=env_str("PRWATCH_LOGS_URL").rstrip("/"),
+        loop=env_str("PRWATCH_LOOP", "prwatch"),
+        lessons_repo=lessons,
+        lessons_path=env_str("PRWATCH_LESSONS_PATH", "loops/prwatch/LESSONS.md"),
+    )
+    net.set_agent(f"prwatch/{s.common.version} (+https://github.com/LukeEvansTech/prwatch)")
+    return s

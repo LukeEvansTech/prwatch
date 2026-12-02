@@ -1,0 +1,272 @@
+"""One sweep: read GitHub, the loop's records and its lessons, and store what they showed.
+
+The app decides nothing and changes nothing outside its own database. A source that could
+not be read is recorded as failed and nothing it owns is touched: a pull request is marked
+merged or closed only when GitHub itself said so.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Callable
+
+from fieldkit import runs
+from fieldkit.db import DB
+
+from . import github, logs
+from .config import Settings
+
+log = logging.getLogger(__name__)
+# A sweep counts when it finished and read at least one account's pull requests. An account
+# with no open pull request is a good read with a count of 0, so the count is not the test.
+DELIVERED = (
+    "status IN ('success', 'partial') AND EXISTS (SELECT 1 FROM run_sources s"
+    " WHERE s.run_id = runs.id AND s.name LIKE 'github:%' AND s.error IS NULL"
+    " AND s.count IS NOT NULL)"
+)
+RETENTION_DAYS, OVERLAP_DAYS = 28, 2
+
+
+def _why(e: Exception) -> str:
+    """A reason safe to store: fieldkit's request errors carry no URL path or credential."""
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
+    """Store one account's open pull requests; (how many, whether anything was skipped)."""
+    token = s.token(owner)
+    if not token:
+        raise ValueError("no token for this account")
+    found = github.open_prs(owner, token)
+    stamp, partial = runs.now(), False
+    for p in found:
+        try:
+            # The name the search gave is the one it is stored under, whatever it is now.
+            p.update({**github.pull(p["repo"], p["number"], token), "repo": p["repo"]})
+            p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
+            # Checks belong to one commit. Without a fresh read they are unknown, not whatever
+            # an earlier commit showed.
+            p["checks"], p["failing"], partial = "", "", True
+        _store(db, p, stamp)
+    open_now = {(p["repo"].lower(), p["number"]) for p in found}
+    for row in db.all(
+        "SELECT repo, number FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
+        owner.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%",
+    ):
+        if (row["repo"].lower(), row["number"]) in open_now:
+            continue
+        try:  # gone from the open list: ask GitHub how it ended
+            end = github.pull(row["repo"], row["number"], token)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            log.warning("%s#%s outcome not read: %s", row["repo"], row["number"], _why(e))
+            partial = True
+            continue
+        repo = row["repo"]
+        watched = {o.lower() for o in s.owners}
+        # Moved to an account that is not watched: it keeps its old name here, which GitHub
+        # still answers for, or no later read would ever find it again.
+        # shortcut: a pull request closed before a rename and reopened after it shows twice;
+        # fix when GitHub's repository id is stored beside the name.
+        if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
+            repo = end["repo"]
+            _renamed(db, row["repo"], repo)
+            if (repo.lower(), row["number"]) in open_now:  # read in full above, under its new name
+                continue
+        if end["state"] == "open":  # the search lags behind; its checks were not read
+            db.run(
+                "UPDATE prs SET head_sha = ?, checks = '', failing = '' WHERE repo = ? AND number = ?",
+                end["head_sha"],
+                repo,
+                row["number"],
+            )
+            partial = True
+            continue
+        db.run(
+            "UPDATE prs SET state = ?, closed_at = ?, merged_by = ?, title = ?, last_seen = ?"
+            " WHERE repo = ? AND number = ?",
+            end["state"],
+            end["closed_at"],
+            end["merged_by"],
+            end["title"],
+            stamp,
+            repo,
+            row["number"],
+        )
+    return len(found), partial
+
+
+def _renamed(db: DB, old: str, new: str) -> None:
+    """A repository was renamed or moved: everything stored under the old name follows it."""
+    # Remembered, because the log store still holds passes that name the old repository and
+    # every read stores them again. Earlier names that led to the old one now lead to the new.
+    names = {k: new if v.lower() == old.lower() else v for k, v in db.get("renames", {}).items()}
+    db.put("renames", {**names, old.lower(): new})
+    with db.tx() as c:
+        c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
+        c.execute(
+            "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
+            (old, new),
+        )
+        c.execute("UPDATE prs SET repo = ? WHERE repo = ?", (new, old))
+
+
+def _store(db: DB, p: dict, stamp: str) -> None:
+    cols = ("title", "author", "url", "draft", "created", "updated")
+    more = ("head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
+    have = [c for c in more if c in p]  # a pull request read only in part keeps what it had
+    # The search can still list a pull request that has just ended; its own read knows better.
+    # When that read failed, what is stored (open, or a known outcome) stays as it is.
+    end = [c for c in ("state", "closed_at", "merged_by") if "head_sha" in p]
+    kept = (*cols, *have, *end)
+    names = ["repo", "number", *kept, "first_seen", "last_seen"]
+    update = ", ".join(f"{c} = excluded.{c}" for c in (*kept, "last_seen"))
+    db.run(
+        f"INSERT INTO prs ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})"  # nosec B608
+        f" ON CONFLICT(repo, number) DO UPDATE SET {update}",
+        p["repo"],
+        p["number"],
+        *[int(p[c]) if isinstance(p[c], bool) else p[c] for c in kept],
+        stamp,
+        stamp,
+    )
+
+
+def store_pass(db: DB, rec: dict) -> bool:
+    """One published pass; False when the record is not in the agreed shape."""
+    renames = db.get("renames", {})
+    try:
+        body = json.loads(rec["pass"])
+        pass_id = str(rec.get("id") or rec["rec"])
+        actions = [
+            (
+                pass_id,
+                n,
+                rec["_time"],
+                renames.get(str(a["repo"]).lower(), str(a["repo"])),
+                int(a["pr"]),
+                str(a["action"]),
+                str(a["why"]),
+                str(a.get("package") or ""),
+                str(a.get("from") or ""),
+                str(a.get("to") or ""),
+                int(bool(a.get("major"))),
+                str(a.get("verdict") or ""),
+                str(a.get("deploy") or ""),
+            )
+            for n, a in enumerate(body["actions"])
+        ]
+        report = body["report"]
+        lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
+        if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
+            return False
+        for item in lists[0] + lists[1]:  # the buttons under a need or a major
+            buttons = item.get("actions") or []
+            if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
+                return False
+        report = json.dumps(report)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    with db.tx() as c:  # one pass is stored whole or not at all
+        c.execute(
+            "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
+            (pass_id, rec["_time"], report),
+        )
+        c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
+        c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
+    return True
+
+
+def _int(value: object) -> int:
+    try:
+        return int(str(value))
+    except ValueError:
+        return 0
+
+
+def store_loop_runs(db: DB, records: list[dict]) -> int:
+    """Start and finish records, merged into one row per run."""
+    merged: dict[str, dict] = {}
+    for r in records:
+        run, event = r.get("run"), r.get("event")
+        if not run or event not in ("start", "finish"):
+            continue
+        row = merged.setdefault(str(run), {})
+        row["session"] = r.get("session") or row.get("session", "")
+        row["max_age_s"] = _int(r.get("max_age_s")) or row.get("max_age_s", 0)
+        if event == "start":
+            row["started"], row["every_s"] = r["_time"], _int(r.get("every_s"))
+        else:
+            row["finished"] = r["_time"]
+            row["summary"] = r.get("_msg", "")
+            for k in ("outcome", "covered", "blocked", "needs_human"):
+                row[k] = r.get(k, "")
+            row["duration_s"] = _int(r.get("duration_s"))
+    for run, row in merged.items():
+        names = list(row)
+        db.run(
+            f"INSERT INTO loop_runs (run, {', '.join(names)})"  # nosec B608
+            f" VALUES (?, {', '.join('?' * len(names))}) ON CONFLICT(run) DO UPDATE SET "
+            + ", ".join(f"{n} = excluded.{n}" for n in names),
+            run,
+            *row.values(),
+        )
+    return len(merged)
+
+
+def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
+    if not s.logs_url:
+        raise ValueError("no log store configured")
+    # Back to the last good read, with overlap; the first read, or one after a long gap, takes
+    # everything the store still holds.
+    since = (time.time() - float(db.get("logs_read_at", 0))) / 86400
+    window = f"{min(RETENTION_DAYS, int(since) + OVERLAP_DAYS)}d"
+    began = time.time()
+    published = logs.passes(s.logs_url, s.loop, window)
+    records = logs.loop_runs(s.logs_url, s.loop, window)
+    stored = [store_pass(db, r) for r in published]
+    count = sum(stored) + store_loop_runs(db, records)
+    db.put("logs_read_at", began)
+    return count, not all(stored)
+
+
+def read_lessons(db: DB, s: Settings) -> tuple[int, bool]:
+    owner = s.lessons_repo.split("/", 1)[0]
+    text = github.text_file(s.lessons_repo, s.lessons_path, s.token(owner))
+    db.put("lessons", {"text": text, "read": runs.now()})
+    return 1, False
+
+
+def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
+    """Run one sweep; returns its run id, or 0 when another sweep is still going."""
+    with runs.only(db) as mine:  # sweeps never overlap, across processes too
+        return _run(db, s, trigger) if mine else 0
+
+
+def _run(db: DB, s: Settings, trigger: str) -> int:
+    run_id = runs.start(db, trigger)
+    jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
+        (f"github:{o}", lambda o=o: read_owner(db, s, o)) for o in s.owners  # type: ignore[misc]
+    ]
+    jobs.append(("loop records", lambda: read_logs(db, s)))
+    if s.lessons_repo:
+        jobs.append(("lessons", lambda: read_lessons(db, s)))
+    try:
+        for name, job in jobs:
+            began = time.monotonic()
+            try:
+                count, partial = job()
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                # A failed read is not an empty one: record it and leave its data alone.
+                log.warning("%s not read: %s", name, _why(e))
+                runs.source(db, run_id, name, error=_why(e), seconds=time.monotonic() - began)
+                continue
+            runs.source(db, run_id, name, count, None, time.monotonic() - began, partial)
+        runs.finish(db, run_id)
+    except Exception as e:
+        runs.finish(db, run_id, status="failed", error=_why(e))
+        raise
+    return run_id

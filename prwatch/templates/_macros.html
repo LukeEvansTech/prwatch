@@ -1,0 +1,56 @@
+{% macro checks(value, failing="") %}
+{% if value %}<span class="badge {{ {'green': 'ok', 'red': 'bad', 'pending': 'warn'}.get(value, '') }}" {% if failing %}title="{{ failing }}"{% endif %}>{{ {'green': 'Checks pass', 'red': 'Checks fail', 'pending': 'Checks running', 'none': 'No checks'}.get(value, value) }}</span>{% endif %}
+{% endmacro %}
+
+{% macro state(value) %}
+<span class="badge {{ {'merged': 'ok', 'closed': 'warn'}.get(value, '') }}">{{ value | capitalize }}</span>
+{% endmacro %}
+
+{% macro action(a) %}
+<span class="badge {{ {'merged': 'ok', 'fixed': 'warn', 'reran': 'warn', 'handed-over': 'bad', 'closed': 'warn'}.get(a, '') }}">{{ {'handed-over': 'Handed to you', 'rebase': 'Rebase asked', 'reran': 'Checks rerun', 'left': 'Left'}.get(a, a | capitalize) }}</span>
+{% endmacro %}
+
+{% macro buttons(item) %}
+<div class="row">
+  {% for b in item.get("actions") or [] %}{% if b.get("url") | github_url %}
+  <a class="btn {{ 'primary' if b.get('primary') }}" href="{{ b['url'] | github_url }}">{{ b.get("label") or "Open" }}</a>
+  {% endif %}{% endfor %}
+</div>
+{% if item.get("command") %}<code class="cmd">{{ item["command"] }}</code>{% endif %}
+{% endmacro %}
+
+{% macro report_body(report) %}
+{% if report.get("headline") %}<p>{{ report["headline"] }}</p>{% endif %}
+<section class="panel">
+  <header><h2>Needs you</h2></header>
+  {% for n in report.get("needs_you") or [] %}
+  <div class="item">
+    <div>
+      <b>{% if n.get("url") | github_url %}<a href="{{ n['url'] | github_url }}">{{ n.get("title") }}</a>{% else %}{{ n.get("title") }}{% endif %}</b>
+      <p>{{ n.get("why") }}</p>
+      {{ buttons(n) }}
+    </div>
+  </div>
+  {% else %}
+  <div class="state"><h3>Nothing needs you</h3></div>
+  {% endfor %}
+</section>
+<section class="panel">
+  <header><h2>Majors</h2></header>
+  {% for m in report.get("majors") or [] %}
+  <div class="item">
+    <div>
+      <b>{% if m.get("url") | github_url %}<a href="{{ m['url'] | github_url }}">{{ m.get("repo") }}#{{ m.get("pr") }}</a>{% else %}{{ m.get("repo") }}#{{ m.get("pr") }}{% endif %}
+        {{ m.get("package") }} <span class="num">{{ m.get("from") }} → {{ m.get("to") }}</span>
+        <span class="badge">{{ m.get("outcome") }}</span></b>
+      {% if m.get("what_changed") %}<p>{{ m["what_changed"] }}</p>{% endif %}
+      {% if m.get("detail") %}<p class="muted">{{ m["detail"] }}</p>{% endif %}
+      {% if m.get("live_check") %}<p class="muted">{{ m["live_check"] }}</p>{% endif %}
+      {{ buttons(m) }}
+    </div>
+  </div>
+  {% else %}
+  <div class="state"><h3>No majors</h3></div>
+  {% endfor %}
+</section>
+{% endmacro %}

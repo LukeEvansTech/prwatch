@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en" data-app="prwatch">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{% block title %}{% endblock %} · Prwatch</title>
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/design/app.css?v={{ version }}" />
+    <link rel="stylesheet" href="/static/app.css?v={{ version }}" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="mark" href="/" aria-label="Home"
+        ><img class="icon" src="/static/icon.svg" alt="" width="28" height="28" />Prwatch</a
+      >
+      <nav class="tabs" aria-label="Pages">
+        <a href="/" {% if nav == 'needs' %}aria-current="page"{% endif %}
+          >Needs you{% if needs_count %} <b class="num">{{ needs_count }}</b>{% endif %}</a
+        >
+        <a href="/prs" {% if nav == 'prs' %}aria-current="page"{% endif %}
+          >Pull requests <b class="num">{{ open_count }}</b></a
+        >
+        <a href="/history" {% if nav == 'history' %}aria-current="page"{% endif %}>History</a>
+        <a href="/runs" {% if nav == 'runs' %}aria-current="page"{% endif %}>Runs</a>
+        <a href="/newsletters" {% if nav == 'news' %}aria-current="page"{% endif %}>Newsletters</a>
+        <a href="/lessons" {% if nav == 'lessons' %}aria-current="page"{% endif %}>Lessons</a>
+      </nav>
+      <form method="post" action="/sweep">
+        <button class="btn" type="submit">Read now</button>
+      </form>
+    </header>
+    <main class="container">
+      <p class="status">
+        {% if running %}
+        <span><i class="dot"></i>Reading now</span>
+        {% elif last %}
+        <span
+          ><i class="dot {{ {'success': 'ok', 'partial': 'warn', 'running': ''}.get(last['status'], 'bad') }}"></i
+          >GitHub read {{ (last["finished"] or last["started"]) | ago }}{% if last["status"] != "success" %}: {{ last["status"] }}{% endif %}</span
+        >
+        {% else %}
+        <span><i class="dot warn"></i>Nothing read yet</span>
+        {% endif %}
+        {% if loop_last %}
+        <span
+          ><i class="dot {{ {'changed': 'ok', 'nothing': 'ok', 'partial': 'warn'}.get(loop_last['outcome'], 'bad') }}"></i
+          >Last pass {{ loop_last["finished"] | ago }}: {{ loop_last["outcome"] }}</span
+        >
+        {% else %}
+        <span><i class="dot warn"></i>No pass on record</span>
+        {% endif %}
+        {% for u in unread %}
+        <span><i class="dot {{ 'warn' if u['partial'] else 'bad' }}"></i>{{ u["name"] }}: {{ "read in part" if u["partial"] else "not read (" ~ (u["error"] or "no result") ~ ")" }}</span>
+        {% endfor %}
+      </p>
+      {% block main %}{% endblock %}
+    </main>
+    <p class="foot">Prwatch <span class="num">{{ version }}</span></p>
+  </body>
+</html>

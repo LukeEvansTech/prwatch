@@ -1,3 +1,73 @@
 # prwatch
 
-Pull request dashboard: every open pull request across an estate, which ones need a person, the history of what an automated sweep did with each, and its daily mail.
+A read-only dashboard for the pull requests of one or more GitHub accounts, and for the
+automated sweep that works them. The sweep (a scheduled agent that merges dependency bumps,
+fixes what a small change can fix and hands the rest to a person) stays where it is; this app
+shows what is open, what needs a person, what the sweep did to every pull request and what it
+has learned.
+
+It decides nothing and changes nothing outside its own database.
+
+## Pages
+
+- **Needs you**: what the sweep's last pass handed over, each with why, the page to act on and
+  the command to paste.
+- **Pull requests**: every open pull request, its checks, whose it is (the sweep's or
+  hand-written) and the last thing the sweep did to it.
+- **History**: everything the sweep did, by pull request, package and outcome, and the pull
+  requests that ended without it.
+- **Runs**: every pass of the sweep with its outcome, and this app's own reads.
+- **Newsletters**: each day's report as a page.
+- **Lessons**: the sweep's lessons file, and the packages that needed more than a merge.
+
+## Where the data comes from
+
+| Source          | What                                                                      | Setting                                                                  |
+| --------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| GitHub REST API | open pull requests, their checks, how each ended, the lessons file        | `PRWATCH_OWNERS`, `PRWATCH_GITHUB_TOKEN_<OWNER>`, `PRWATCH_LESSONS_REPO` |
+| VictoriaLogs    | one record per pass (what it did, its report) and the sweep's run records | `PRWATCH_LOGS_URL`, `PRWATCH_LOOP`                                       |
+
+Each account needs its own token, named after it (`PRWATCH_GITHUB_TOKEN_ACME` for `acme`).
+There is no shared default: GitHub answers a search of an account a token cannot see with no
+results, so a borrowed token would read as "no open pull requests".
+
+The pass record is one log line with `event` `pass`, an `id`, and `pass`, a JSON string:
+
+```json
+{
+  "actions": [
+    {
+      "repo": "owner/name",
+      "pr": 12,
+      "action": "merged",
+      "why": "one line",
+      "package": "widget",
+      "from": "1.0.0",
+      "to": "1.1.0",
+      "major": false,
+      "verdict": "GREEN",
+      "deploy": "what was checked after the merge"
+    }
+  ],
+  "report": {
+    "date": "2026-01-02",
+    "headline": "one sentence",
+    "needs_you": [],
+    "majors": [],
+    "handwritten": []
+  }
+}
+```
+
+## Run it
+
+```sh
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
+export PRWATCH_OWNERS=acme PRWATCH_GITHUB_TOKEN_ACME=...
+python -m prwatch sweep
+python -m prwatch serve
+```
+
+Sign-in is not part of the app: it is meant to sit behind a gateway that signs people in.
+Built on [fieldkit](https://github.com/LukeEvansTech/fieldkit).
