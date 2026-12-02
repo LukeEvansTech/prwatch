@@ -54,6 +54,7 @@ def env(tmp_path, monkeypatch):
         if end == "error":
             raise TimeoutError("GitHub down")
         return {
+            "repo": state.get("renamed", repo),
             "head_ref": "renovate/widget",
             "head_sha": "abc",
             "same_repo": True,
@@ -331,3 +332,28 @@ def test_the_last_action_of_a_pass_is_the_one_shown(env):
     state["passes"] = [record(actions=acts)]
     sweep.run(db, s)
     assert "handed-over: handed-over it" in TestClient(create_app(s, db)).get("/prs").text
+
+
+def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    state["passes"], state["renamed"] = [], f"{OWNER}/store"
+    state["open"] = [{**found(1), "repo": f"{OWNER}/store"}]
+    sweep.run(db, s)
+    assert [r["repo"] for r in db.all("SELECT repo FROM prs WHERE number = 1")] == [
+        f"{OWNER}/store"
+    ]
+    assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+
+
+def test_repository_names_ignore_case_and_the_lessons_account_has_its_token(env, monkeypatch):
+    s, db, state = env
+    act = {"repo": f"{OWNER.upper()}/Shop", "pr": 1, "action": "merged", "why": "ok"}
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    assert "merged: ok" in TestClient(create_app(s, db)).get("/prs").text
+    monkeypatch.setenv("PRWATCH_LESSONS_REPO", "Notes/lessons")
+    monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_NOTES", "n" * 8)
+    assert config.load().token("notes") == "n" * 8

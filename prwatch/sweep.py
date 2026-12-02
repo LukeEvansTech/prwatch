@@ -51,18 +51,21 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             # an earlier commit showed.
             p["checks"], p["failing"], partial = "", "", True
         _store(db, p, stamp)
-    open_now = {(p["repo"], p["number"]) for p in found}
+    open_now = {(p["repo"].lower(), p["number"]) for p in found}
     for row in db.all(
         "SELECT repo, number FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
         owner.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%",
     ):
-        if (row["repo"], row["number"]) in open_now:
+        if (row["repo"].lower(), row["number"]) in open_now:
             continue
         try:  # gone from the open list: ask GitHub how it ended
             end = github.pull(row["repo"], row["number"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s outcome not read: %s", row["repo"], row["number"], _why(e))
             partial = True
+            continue
+        if end["repo"].lower() != row["repo"].lower():
+            _renamed(db, row["repo"], end["repo"], row["number"])
             continue
         if end["state"] == "open":  # the search lags behind; it is still open
             continue
@@ -78,6 +81,17 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             row["number"],
         )
     return len(found), partial
+
+
+def _renamed(db: DB, old: str, new: str, number: int) -> None:
+    """A repository was renamed: its pull request is stored once, under the new name, and what
+    the loop did to it under the old name follows it."""
+    with db.tx() as c:
+        c.execute("UPDATE actions SET repo = ? WHERE repo = ? AND pr = ?", (new, old, number))
+        if c.execute("SELECT 1 FROM prs WHERE repo = ? AND number = ?", (new, number)).fetchone():
+            c.execute("DELETE FROM prs WHERE repo = ? AND number = ?", (old, number))
+        else:
+            c.execute("UPDATE prs SET repo = ? WHERE repo = ? AND number = ?", (new, old, number))
 
 
 def _store(db: DB, p: dict, stamp: str) -> None:

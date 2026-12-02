@@ -41,14 +41,16 @@ def _token(owner: str) -> str:
 
 def load() -> Settings:
     owners = tuple(o.strip() for o in env_str("PRWATCH_OWNERS").split(",") if o.strip())
+    lessons = env_str("PRWATCH_LESSONS_REPO")
     s = Settings(
         common=Common.load("PRWATCH"),
         schedule=env_str("PRWATCH_SCHEDULE", "*/15 * * * *"),
         owners=owners,
-        tokens={o.lower(): _token(o) for o in owners},
+        # The lessons file may live in an account whose pull requests are not watched.
+        tokens={o.lower(): _token(o) for o in {*owners, lessons.split("/", 1)[0]} if o},
         logs_url=env_str("PRWATCH_LOGS_URL").rstrip("/"),
         loop=env_str("PRWATCH_LOOP", "prwatch"),
-        lessons_repo=env_str("PRWATCH_LESSONS_REPO"),
+        lessons_repo=lessons,
         lessons_path=env_str("PRWATCH_LESSONS_PATH", "loops/prwatch/LESSONS.md"),
     )
     net.set_agent(f"prwatch/{s.common.version} (+https://github.com/LukeEvansTech/prwatch)")

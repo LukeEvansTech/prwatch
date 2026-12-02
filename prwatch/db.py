@@ -11,7 +11,7 @@ from fieldkit.db import DB, KV
 SCHEMA = runs.SCHEMA + KV + """
 -- Every pull request ever seen, open or not. state: open, merged, closed.
 CREATE TABLE IF NOT EXISTS prs (
-    repo TEXT NOT NULL,
+    repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
     number INTEGER NOT NULL,
     title TEXT NOT NULL,
     author TEXT NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS actions (
     pass_id TEXT NOT NULL,
     idx INTEGER NOT NULL,
     time TEXT NOT NULL,
-    repo TEXT NOT NULL,
+    repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
     pr INTEGER NOT NULL,
     action TEXT NOT NULL,
     why TEXT NOT NULL,

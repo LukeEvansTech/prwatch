@@ -58,6 +58,7 @@ def pull(repo: str, number: int, token: str) -> dict:
     """One pull request: its head, whether it merges cleanly, and how it ended if it has."""
     p = _get(f"repos/{repo}/pulls/{number}", token)
     return {
+        "repo": p["base"]["repo"]["full_name"],  # its name now, if the repository was renamed
         "head_ref": p["head"]["ref"],
         "head_sha": p["head"]["sha"],
         "same_repo": bool(p["head"]["repo"])
