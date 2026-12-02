@@ -74,6 +74,8 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
         if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
             repo = end["repo"]
             _renamed(db, row["repo"], repo)
+            if (repo.lower(), row["number"]) in open_now:  # read in full above, under its new name
+                continue
         if end["state"] == "open":  # the search lags behind; its checks were not read
             db.run(
                 "UPDATE prs SET head_sha = ?, checks = '', failing = '' WHERE repo = ? AND number = ?",
