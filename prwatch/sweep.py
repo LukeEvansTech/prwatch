@@ -43,7 +43,8 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
     stamp, partial = runs.now(), False
     for p in found:
         try:
-            p.update(github.pull(p["repo"], p["number"], token))
+            # The name the search gave is the one it is stored under, whatever it is now.
+            p.update({**github.pull(p["repo"], p["number"], token), "repo": p["repo"]})
             p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
@@ -73,7 +74,14 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
         if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
             repo = end["repo"]
             _renamed(db, row["repo"], repo)
-        if end["state"] == "open":  # the search lags behind; it is still open
+        if end["state"] == "open":  # the search lags behind; its checks were not read
+            db.run(
+                "UPDATE prs SET head_sha = ?, checks = '', failing = '' WHERE repo = ? AND number = ?",
+                end["head_sha"],
+                repo,
+                row["number"],
+            )
+            partial = True
             continue
         db.run(
             "UPDATE prs SET state = ?, closed_at = ?, merged_by = ?, title = ?, last_seen = ?"

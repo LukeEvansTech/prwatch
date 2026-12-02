@@ -370,6 +370,11 @@ def test_a_repository_moved_to_an_unwatched_account_keeps_its_name_and_gets_its_
     state["open"], state["renamed"] = [], "elsewhere/mall"
     sweep.run(db, s)
     assert states(db) == {1: "open", 2: "open"}
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == ""  # not read this time
+    state["open"] = [found(1)]  # listed again, by now under another account's name
+    sweep.run(db, s)
+    assert db.one("SELECT COUNT(*) n FROM prs")["n"] == 2
+    state["open"] = []
     state["ended"] = {1: "merged", 2: "closed"}
     sweep.run(db, s)
     assert {(r["repo"], r["number"], r["state"]) for r in db.all("SELECT * FROM prs")} == {
