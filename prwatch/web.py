@@ -129,7 +129,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def prs(request: Request, owner: str = "", who: str = "", checks: str = ""):
         rows = db.all(
             "SELECT p.*, (SELECT a.action || ': ' || a.why FROM actions a WHERE a.repo = p.repo"
-            " AND a.pr = p.number ORDER BY a.time DESC LIMIT 1) AS last_action"
+            " AND a.pr = p.number ORDER BY a.time DESC, a.idx DESC LIMIT 1) AS last_action"
             " FROM prs p WHERE p.state = 'open' ORDER BY p.created"
         )
         shown = [
@@ -153,7 +153,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def pr(request: Request, owner: str, name: str, number: int):
         row = db.one("SELECT * FROM prs WHERE repo = ? AND number = ?", f"{owner}/{name}", number)
         acts = db.all(
-            "SELECT * FROM actions WHERE repo = ? AND pr = ? ORDER BY time DESC",
+            "SELECT * FROM actions WHERE repo = ? AND pr = ? ORDER BY time DESC, idx DESC",
             f"{owner}/{name}",
             number,
         )
@@ -174,7 +174,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         rows = db.all(
             "SELECT a.*, p.title, p.state, p.merged_by FROM actions a LEFT JOIN prs p"  # nosec B608
             f" ON p.repo = a.repo AND p.number = a.pr WHERE {' AND '.join(where)}"
-            " ORDER BY a.time DESC, a.idx LIMIT ? OFFSET ?",
+            " ORDER BY a.time DESC, a.idx DESC LIMIT ? OFFSET ?",
             *args,
             PAGE + 1,
             (n - 1) * PAGE,

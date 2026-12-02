@@ -320,3 +320,14 @@ def test_a_stale_check_is_not_a_pass(monkeypatch):
 
     monkeypatch.setattr(github, "_get", get)
     assert github.checks("acme/shop", "abc", "x")[0] == "red"
+
+
+def test_the_last_action_of_a_pass_is_the_one_shown(env):
+    s, db, state = env
+    acts = [
+        {"repo": f"{OWNER}/shop", "pr": 1, "action": a, "why": a + " it"}
+        for a in ("fixed", "handed-over")
+    ]
+    state["passes"] = [record(actions=acts)]
+    sweep.run(db, s)
+    assert "handed-over: handed-over it" in TestClient(create_app(s, db)).get("/prs").text

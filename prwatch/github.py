@@ -21,6 +21,7 @@ def _get(path: str, token: str, **params: Any) -> Any:
         f"{API}/{path}",
         params=params or None,
         bearer=token,
+        redirects=3,  # a renamed repository answers with a redirect on the same host
         headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
     )
     return json.loads(r.body)
