@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fieldkit import design, metrics, runs, scheduler
 from fieldkit.db import DB
@@ -90,7 +89,6 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(github_url=github_url, ago=ago, whose=whose)
     design.mount(app)
-    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     def latest_report() -> tuple[dict, str]:
         row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")

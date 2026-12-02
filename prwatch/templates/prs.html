@@ -5,7 +5,7 @@
 {% endmacro %}
 {% block main %}
 <h1>Pull requests</h1>
-<p class="filters">
+<p class="filter-links">
   {{ link("All accounts", "owner", "") }}{% for o in owners %}{{ link(o, "owner", o) }}{% endfor %}
   <span class="muted">·</span>
   {{ link("Anyone's", "who", "") }}{{ link("Hand-written", "who", "hand-written") }}{{ link("The loop's", "who", "loop") }}

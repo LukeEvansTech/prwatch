@@ -4,14 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{% block title %}{% endblock %} · prwatch</title>
-    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/design/icons/prwatch-favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/design/app.css?v={{ version }}" />
-    <link rel="stylesheet" href="/static/app.css?v={{ version }}" />
   </head>
   <body>
     <header class="top">
       <a class="mark" href="/" aria-label="Home"
-        ><img class="icon" src="/static/icon.svg" alt="" width="28" height="28" />prwatch</a
+        ><img class="icon" src="/design/icons/prwatch.svg" alt="" width="28" height="28" />prwatch</a
       >
       <nav class="tabs" aria-label="Pages">
         <a href="/" {% if nav == 'needs' %}aria-current="page"{% endif %}
