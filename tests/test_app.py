@@ -362,3 +362,20 @@ def test_repository_names_ignore_case_and_the_lessons_account_has_its_token(env,
     monkeypatch.setenv("PRWATCH_LESSONS_REPO", "Notes/lessons")
     monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_NOTES", "n" * 8)
     assert config.load().token("notes") == "n" * 8
+
+
+def test_a_repository_moved_twice_and_merged_elsewhere_keeps_one_history(env):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
+    sweep.run(db, s)
+    state["open"], state["renamed"] = [], f"{OWNER}/store"
+    sweep.run(db, s)
+    state["renamed"], state["ended"] = "elsewhere/mall", {1: "merged", 2: "closed"}
+    db.run("UPDATE prs SET state = 'open'")  # as if still open when it moved again
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    assert {(r["repo"], r["number"], r["state"]) for r in db.all("SELECT * FROM prs")} == {
+        ("elsewhere/mall", 1, "merged"),
+        ("elsewhere/mall", 2, "closed"),
+    }
+    assert db.one("SELECT repo FROM actions")["repo"] == "elsewhere/mall"

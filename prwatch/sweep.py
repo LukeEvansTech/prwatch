@@ -64,9 +64,9 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             log.warning("%s#%s outcome not read: %s", row["repo"], row["number"], _why(e))
             partial = True
             continue
-        if end["repo"].lower() != row["repo"].lower():
-            _renamed(db, row["repo"], end["repo"], row["number"])
-            continue
+        repo = end["repo"]
+        if repo.lower() != row["repo"].lower():
+            _renamed(db, row["repo"], repo)
         if end["state"] == "open":  # the search lags behind; it is still open
             continue
         db.run(
@@ -77,24 +77,25 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             end["merged_by"],
             end["title"],
             stamp,
-            row["repo"],
+            repo,
             row["number"],
         )
     return len(found), partial
 
 
-def _renamed(db: DB, old: str, new: str, number: int) -> None:
-    """A repository was renamed: its pull request is stored once, under the new name, and what
-    the loop did to it under the old name follows it."""
+def _renamed(db: DB, old: str, new: str) -> None:
+    """A repository was renamed or moved: everything stored under the old name follows it."""
     # Remembered, because the log store still holds passes that name the old repository and
-    # every read stores them again.
-    db.put("renames", {**db.get("renames", {}), old.lower(): new})
+    # every read stores them again. Earlier names that led to the old one now lead to the new.
+    names = {k: new if v.lower() == old.lower() else v for k, v in db.get("renames", {}).items()}
+    db.put("renames", {**names, old.lower(): new})
     with db.tx() as c:
-        c.execute("UPDATE actions SET repo = ? WHERE repo = ? AND pr = ?", (new, old, number))
-        if c.execute("SELECT 1 FROM prs WHERE repo = ? AND number = ?", (new, number)).fetchone():
-            c.execute("DELETE FROM prs WHERE repo = ? AND number = ?", (old, number))
-        else:
-            c.execute("UPDATE prs SET repo = ? WHERE repo = ? AND number = ?", (new, old, number))
+        c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
+        c.execute(
+            "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
+            (old, new),
+        )
+        c.execute("UPDATE prs SET repo = ? WHERE repo = ?", (new, old))
 
 
 def _store(db: DB, p: dict, stamp: str) -> None:
