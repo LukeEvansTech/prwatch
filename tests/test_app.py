@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from fieldkit import net, runs
 from prwatch import config, github, sweep
 from prwatch.db import open_db
-from prwatch.web import create_app, github_url, lesson_blocks
+from prwatch.web import ago, create_app, github_url, lesson_blocks
 
 OWNER = "acme"
 
@@ -224,6 +224,8 @@ def test_read_now_refuses_another_sites_form(env):
 
 
 def test_small_helpers():
+    assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")
+    assert ago("2020-01-01 06:40:00").endswith("days ago") and ago("nonsense") == ""
     assert github_url("https://github.com/a/b") and not github_url("https://github.com.evil/x")
     assert lesson_blocks("# T\n\n## Repo\n- one\nplain") == [
         ("h1", "T"),
@@ -345,6 +347,9 @@ def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
     assert [r["repo"] for r in db.all("SELECT repo FROM prs WHERE number = 1")] == [
         f"{OWNER}/store"
     ]
+    assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+    state["passes"] = [record(actions=[act])]  # the log store still names the old repository
+    sweep.run(db, s)
     assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
 
 

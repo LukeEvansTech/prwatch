@@ -86,6 +86,9 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
 def _renamed(db: DB, old: str, new: str, number: int) -> None:
     """A repository was renamed: its pull request is stored once, under the new name, and what
     the loop did to it under the old name follows it."""
+    # Remembered, because the log store still holds passes that name the old repository and
+    # every read stores them again.
+    db.put("renames", {**db.get("renames", {}), old.lower(): new})
     with db.tx() as c:
         c.execute("UPDATE actions SET repo = ? WHERE repo = ? AND pr = ?", (new, old, number))
         if c.execute("SELECT 1 FROM prs WHERE repo = ? AND number = ?", (new, number)).fetchone():
@@ -117,6 +120,7 @@ def _store(db: DB, p: dict, stamp: str) -> None:
 
 def store_pass(db: DB, rec: dict) -> bool:
     """One published pass; False when the record is not in the agreed shape."""
+    renames = db.get("renames", {})
     try:
         body = json.loads(rec["pass"])
         pass_id = str(rec.get("id") or rec["rec"])
@@ -125,7 +129,7 @@ def store_pass(db: DB, rec: dict) -> bool:
                 pass_id,
                 n,
                 rec["_time"],
-                str(a["repo"]),
+                renames.get(str(a["repo"]).lower(), str(a["repo"])),
                 int(a["pr"]),
                 str(a["action"]),
                 str(a["why"]),

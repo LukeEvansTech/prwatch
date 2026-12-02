@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -36,7 +37,8 @@ def github_url(value: object) -> str:
 def ago(stamp: str) -> str:
     """'3 h ago' from an ISO or ledger timestamp in UTC; '' when it cannot be read."""
     try:
-        then = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00").replace(" ", "T")[:32])
+        # Fractions of a second go first: the log store writes nine digits of them.
+        then = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00"))
     except ValueError:
         return ""
     if then.tzinfo is None:
