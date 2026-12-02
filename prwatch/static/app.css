@@ -34,3 +34,23 @@
 .tabs b {
   margin-inline-start: var(--space-2xs);
 }
+
+/* A list row straight inside a panel: the shared .item is a table-cell layout with no padding. */
+.panel > .item {
+  align-items: flex-start;
+  padding: var(--space-md);
+}
+
+.panel > .item + .item {
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.panel > .item > div {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.panel > .item p {
+  margin: 0;
+}
