@@ -2,7 +2,7 @@
 {% block title %}History{% endblock %}
 {% block main %}
 <h1>History</h1>
-<p class="filters">
+<p class="filter-links">
   <a href="/history" aria-current="{{ 'true' if not f['action'] else 'false' }}">Everything</a>
   {% for a in actions %}<a href="/history?action={{ a }}{% if f['repo'] %}&amp;repo={{ f['repo'] | urlencode }}{% endif %}{% if f['package'] %}&amp;package={{ f['package'] | urlencode }}{% endif %}" aria-current="{{ 'true' if f['action'] == a else 'false' }}">{{ a | capitalize }}</a>{% endfor %}
 </p>
