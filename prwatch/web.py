@@ -101,7 +101,16 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "nav": nav,
             "version": s.common.version,
             "last": last,
-            "coverage": runs.coverage(db, last["id"]) if last else [],
+            # What the last read could not show, so a stale page says which part is stale.
+            "unread": (
+                db.all(
+                    "SELECT name, error, partial FROM run_sources WHERE run_id = ?"
+                    " AND (error IS NOT NULL OR count IS NULL OR partial) ORDER BY name",
+                    last["id"],
+                )
+                if last
+                else []
+            ),
             "running": runs.busy(db),
             "loop_last": db.one(
                 "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"

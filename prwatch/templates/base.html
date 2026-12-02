@@ -49,7 +49,9 @@
         {% else %}
         <span><i class="dot warn"></i>No pass on record</span>
         {% endif %}
-        {% for line in coverage %}{% if "failed" in line or "not read" in line %}<span>{{ line }}</span>{% endif %}{% endfor %}
+        {% for u in unread %}
+        <span><i class="dot {{ 'warn' if u['partial'] else 'bad' }}"></i>{{ u["name"] }}: {{ "read in part" if u["partial"] else "not read (" ~ (u["error"] or "no result") ~ ")" }}</span>
+        {% endfor %}
       </p>
       {% block main %}{% endblock %}
     </main>

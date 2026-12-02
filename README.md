@@ -64,7 +64,8 @@ The pass record is one log line with `event` `pass`, an `id`, and `pass`, a JSON
 ```sh
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
-PRWATCH_OWNERS=acme PRWATCH_GITHUB_TOKEN_ACME=... python -m prwatch sweep
+export PRWATCH_OWNERS=acme PRWATCH_GITHUB_TOKEN_ACME=...
+python -m prwatch sweep
 python -m prwatch serve
 ```
 

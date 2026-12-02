@@ -250,3 +250,47 @@ def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypat
 
     monkeypatch.setattr(github, "_get", get)
     assert github.checks("acme/shop", "abc", "x") == ("red", "ci")
+
+
+def test_a_pass_with_a_report_in_the_wrong_shape_is_not_stored(env):
+    s, db, state = env
+    bad = [None, {"needs_you": "x"}, {"needs_you": [1]}, {"majors": [{"actions": "x"}]}]
+    state["passes"] = [
+        {
+            "_time": "2026-01-02T06:40:00Z",
+            "id": f"bad-{n}",
+            "pass": json.dumps({"actions": [], "report": r}),
+        }
+        for n, r in enumerate(bad)
+    ]
+    sweep.run(db, s)
+    assert db.one("SELECT COUNT(*) n FROM passes")["n"] == 0
+    assert TestClient(create_app(s, db)).get("/").status_code == 200
+
+
+def test_checks_are_unknown_when_they_could_not_be_read(env, monkeypatch):
+    s, db, _ = env
+    sweep.run(db, s)
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == "green"
+
+    def refused(*args):
+        raise TimeoutError("GitHub down")
+
+    monkeypatch.setattr(sweep.github, "checks", refused)
+    sweep.run(db, s)
+    assert db.one("SELECT checks FROM prs WHERE number = 1")["checks"] == ""
+    assert "read in part" in TestClient(create_app(s, db)).get("/prs").text
+
+
+def test_a_pull_request_the_search_still_lists_takes_the_state_its_own_read_gives(env):
+    s, db, state = env
+    state["ended"] = {2: "merged"}
+    sweep.run(db, s)
+    assert states(db) == {1: "open", 2: "merged"}
+
+
+def test_a_source_that_was_not_read_is_named_on_the_page(env):
+    s, db, state = env
+    state["logs"] = False
+    sweep.run(db, s)
+    assert "loop records: not read" in TestClient(create_app(s, db)).get("/").text

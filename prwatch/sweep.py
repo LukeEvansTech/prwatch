@@ -26,7 +26,7 @@ DELIVERED = (
     " WHERE s.run_id = runs.id AND s.name LIKE 'github:%' AND s.error IS NULL"
     " AND s.count IS NOT NULL)"
 )
-FIRST_WINDOW, WINDOW = "28d", "3d"
+RETENTION_DAYS, OVERLAP_DAYS = 28, 2
 
 
 def _why(e: Exception) -> str:
@@ -47,7 +47,9 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
-            partial = True
+            # Checks belong to one commit. Without a fresh read they are unknown, not whatever
+            # an earlier commit showed.
+            p["checks"], p["failing"], partial = "", "", True
         _store(db, p, stamp)
     open_now = {(p["repo"], p["number"]) for p in found}
     for row in db.all(
@@ -82,14 +84,18 @@ def _store(db: DB, p: dict, stamp: str) -> None:
     cols = ("title", "author", "url", "draft", "created", "updated")
     more = ("head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
     have = [c for c in more if c in p]  # a pull request read only in part keeps what it had
-    names = ["repo", "number", *cols, *have, "state", "first_seen", "last_seen"]
+    # The search can still list a pull request that has just ended; its own read knows better.
+    end = ("state", "closed_at", "merged_by")
+    names = ["repo", "number", *cols, *have, *end, "first_seen", "last_seen"]
     values = [p["repo"], p["number"], *(p[c] for c in cols), *(p[c] for c in have)]
-    update = ", ".join(f"{c} = excluded.{c}" for c in (*cols, *have, "state", "last_seen"))
+    update = ", ".join(f"{c} = excluded.{c}" for c in (*cols, *have, *end, "last_seen"))
     db.run(
         f"INSERT INTO prs ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})"  # nosec B608
-        f" ON CONFLICT(repo, number) DO UPDATE SET {update}, closed_at = '', merged_by = ''",
+        f" ON CONFLICT(repo, number) DO UPDATE SET {update}",
         *[int(v) if isinstance(v, bool) else v for v in values],
-        "open",
+        p.get("state", "open"),
+        p.get("closed_at", ""),
+        p.get("merged_by", ""),
         stamp,
         stamp,
     )
@@ -118,8 +124,16 @@ def store_pass(db: DB, rec: dict) -> bool:
             )
             for n, a in enumerate(body["actions"])
         ]
-        report = json.dumps(body["report"])
-    except (KeyError, TypeError, ValueError):
+        report = body["report"]
+        lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
+        if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
+            return False
+        for item in lists[0] + lists[1]:  # the buttons under a need or a major
+            buttons = item.get("actions") or []
+            if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
+                return False
+        report = json.dumps(report)
+    except (AttributeError, KeyError, TypeError, ValueError):
         return False
     with db.tx() as c:  # one pass is stored whole or not at all
         c.execute(
@@ -171,13 +185,16 @@ def store_loop_runs(db: DB, records: list[dict]) -> int:
 def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
     if not s.logs_url:
         raise ValueError("no log store configured")
-    # The first read takes everything the store still holds; after that a few days is enough.
-    window = WINDOW if db.get("logs_read", False) else FIRST_WINDOW
+    # Back to the last good read, with overlap; the first read, or one after a long gap, takes
+    # everything the store still holds.
+    since = (time.time() - float(db.get("logs_read_at", 0))) / 86400
+    window = f"{min(RETENTION_DAYS, int(since) + OVERLAP_DAYS)}d"
+    began = time.time()
     published = logs.passes(s.logs_url, s.loop, window)
     records = logs.loop_runs(s.logs_url, s.loop, window)
     stored = [store_pass(db, r) for r in published]
     count = sum(stored) + store_loop_runs(db, records)
-    db.put("logs_read", True)
+    db.put("logs_read_at", began)
     return count, not all(stored)
 
 
