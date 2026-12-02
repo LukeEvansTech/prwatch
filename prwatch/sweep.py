@@ -64,8 +64,14 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             log.warning("%s#%s outcome not read: %s", row["repo"], row["number"], _why(e))
             partial = True
             continue
-        repo = end["repo"]
-        if repo.lower() != row["repo"].lower():
+        repo = row["repo"]
+        watched = {o.lower() for o in s.owners}
+        # Moved to an account that is not watched: it keeps its old name here, which GitHub
+        # still answers for, or no later read would ever find it again.
+        # shortcut: a pull request closed before a rename and reopened after it shows twice;
+        # fix when GitHub's repository id is stored beside the name.
+        if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
+            repo = end["repo"]
             _renamed(db, row["repo"], repo)
         if end["state"] == "open":  # the search lags behind; it is still open
             continue

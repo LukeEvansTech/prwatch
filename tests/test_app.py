@@ -364,18 +364,15 @@ def test_repository_names_ignore_case_and_the_lessons_account_has_its_token(env,
     assert config.load().token("notes") == "n" * 8
 
 
-def test_a_repository_moved_twice_and_merged_elsewhere_keeps_one_history(env):
+def test_a_repository_moved_to_an_unwatched_account_keeps_its_name_and_gets_its_outcome(env):
     s, db, state = env
-    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
     sweep.run(db, s)
-    state["open"], state["renamed"] = [], f"{OWNER}/store"
+    state["open"], state["renamed"] = [], "elsewhere/mall"
     sweep.run(db, s)
-    state["renamed"], state["ended"] = "elsewhere/mall", {1: "merged", 2: "closed"}
-    db.run("UPDATE prs SET state = 'open'")  # as if still open when it moved again
-    state["passes"] = [record(actions=[act])]
+    assert states(db) == {1: "open", 2: "open"}
+    state["ended"] = {1: "merged", 2: "closed"}
     sweep.run(db, s)
     assert {(r["repo"], r["number"], r["state"]) for r in db.all("SELECT * FROM prs")} == {
-        ("elsewhere/mall", 1, "merged"),
-        ("elsewhere/mall", 2, "closed"),
+        (f"{OWNER}/shop", 1, "merged"),
+        (f"{OWNER}/shop", 2, "closed"),
     }
-    assert db.one("SELECT repo FROM actions")["repo"] == "elsewhere/mall"
