@@ -70,7 +70,8 @@ def pull(repo: str, number: int, token: str) -> dict:
     }
 
 
-BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"}
+# stale: GitHub gave up waiting for the check; it did not pass.
+BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "error", "stale"}
 
 
 def checks(repo: str, sha: str, token: str) -> tuple[str, str]:

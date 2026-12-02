@@ -27,7 +27,7 @@ class Settings:
     lessons_path: str = ""
 
     def token(self, owner: str) -> str:
-        return self.tokens.get(owner, "")
+        return self.tokens.get(owner.lower(), "")  # GitHub account names ignore case
 
 
 def _token(owner: str) -> str:
@@ -45,7 +45,7 @@ def load() -> Settings:
         common=Common.load("PRWATCH"),
         schedule=env_str("PRWATCH_SCHEDULE", "*/15 * * * *"),
         owners=owners,
-        tokens={o: _token(o) for o in owners},
+        tokens={o.lower(): _token(o) for o in owners},
         logs_url=env_str("PRWATCH_LOGS_URL").rstrip("/"),
         loop=env_str("PRWATCH_LOOP", "prwatch"),
         lessons_repo=env_str("PRWATCH_LESSONS_REPO"),

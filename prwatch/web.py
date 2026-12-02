@@ -135,7 +135,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         shown = [
             r
             for r in rows
-            if (not owner or r["repo"].startswith(owner + "/"))
+            if (not owner or r["repo"].lower().startswith(owner.lower() + "/"))
             and (not who or whose(r) == who)
             and (not checks or r["checks"] == checks)
         ]

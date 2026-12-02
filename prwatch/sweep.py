@@ -85,17 +85,17 @@ def _store(db: DB, p: dict, stamp: str) -> None:
     more = ("head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
     have = [c for c in more if c in p]  # a pull request read only in part keeps what it had
     # The search can still list a pull request that has just ended; its own read knows better.
-    end = ("state", "closed_at", "merged_by")
-    names = ["repo", "number", *cols, *have, *end, "first_seen", "last_seen"]
-    values = [p["repo"], p["number"], *(p[c] for c in cols), *(p[c] for c in have)]
-    update = ", ".join(f"{c} = excluded.{c}" for c in (*cols, *have, *end, "last_seen"))
+    # When that read failed, what is stored (open, or a known outcome) stays as it is.
+    end = [c for c in ("state", "closed_at", "merged_by") if "head_sha" in p]
+    kept = (*cols, *have, *end)
+    names = ["repo", "number", *kept, "first_seen", "last_seen"]
+    update = ", ".join(f"{c} = excluded.{c}" for c in (*kept, "last_seen"))
     db.run(
         f"INSERT INTO prs ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})"  # nosec B608
         f" ON CONFLICT(repo, number) DO UPDATE SET {update}",
-        *[int(v) if isinstance(v, bool) else v for v in values],
-        p.get("state", "open"),
-        p.get("closed_at", ""),
-        p.get("merged_by", ""),
+        p["repo"],
+        p["number"],
+        *[int(p[c]) if isinstance(p[c], bool) else p[c] for c in kept],
         stamp,
         stamp,
     )

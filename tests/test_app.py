@@ -294,3 +294,29 @@ def test_a_source_that_was_not_read_is_named_on_the_page(env):
     state["logs"] = False
     sweep.run(db, s)
     assert "loop records: not read" in TestClient(create_app(s, db)).get("/").text
+
+
+def test_a_known_outcome_survives_a_failed_read_of_a_pull_request_still_listed(env):
+    s, db, state = env
+    state["ended"] = {2: "merged"}
+    sweep.run(db, s)
+    state["ended"] = {2: "error"}
+    sweep.run(db, s)
+    assert states(db)[2] == "merged"
+
+
+def test_account_names_ignore_case(env, monkeypatch):
+    s, db, _ = env
+    assert s.token("ACME") == s.token("acme") != ""
+    sweep.run(db, s)
+    assert "shop#1" in TestClient(create_app(s, db)).get("/prs?owner=ACME").text
+
+
+def test_a_stale_check_is_not_a_pass(monkeypatch):
+    def get(path, token, **params):
+        if path.endswith("/check-runs"):
+            return {"check_runs": [{"name": "ci", "status": "completed", "conclusion": "stale"}]}
+        return {"statuses": []}
+
+    monkeypatch.setattr(github, "_get", get)
+    assert github.checks("acme/shop", "abc", "x")[0] == "red"
