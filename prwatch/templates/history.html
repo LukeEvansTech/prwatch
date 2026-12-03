@@ -27,7 +27,7 @@
       </tbody>
     </table>
   </div>
-  <p class="row">
+  <p class="acts wrap">
     {% if n > 1 %}<a class="btn" href="/history?n={{ n - 1 }}{% for k, v in f.items() %}{% if v %}&amp;{{ k }}={{ v | urlencode }}{% endif %}{% endfor %}">Newer</a>{% endif %}
     {% if more %}<a class="btn" href="/history?n={{ n + 1 }}{% for k, v in f.items() %}{% if v %}&amp;{{ k }}={{ v | urlencode }}{% endif %}{% endfor %}">Older</a>{% endif %}
   </p>

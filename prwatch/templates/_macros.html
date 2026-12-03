@@ -11,7 +11,7 @@
 {% endmacro %}
 
 {% macro buttons(item) %}
-<div class="row">
+<div class="acts wrap">
   {% for b in item.get("actions") or [] %}{% if b.get("url") | github_url %}
   <a class="btn {{ 'primary' if b.get('primary') }}" href="{{ b['url'] | github_url }}">{{ b.get("label") or "Open" }}</a>
   {% endif %}{% endfor %}

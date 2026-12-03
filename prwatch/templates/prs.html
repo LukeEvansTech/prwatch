@@ -28,7 +28,7 @@
             {% if p["draft"] %}<span class="badge">Draft</span>{% endif %}
             <br /><a class="muted" href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["title"] }}</a>
           </td>
-          <td class="num" data-label="Opened">{{ p["created"] | ago }}</td>
+          <td class="num nowrap" data-label="Opened">{{ p["created"] | ago }}</td>
           <td data-label="Checks">{{ m.checks(p["checks"], p["failing"]) }}{% if p["mergeable"] == "dirty" %} <span class="badge bad">Conflict</span>{% endif %}</td>
           <td data-label="Whose">{{ p | whose }}<br /><span class="muted">{{ p["author"] }}</span></td>
           <td data-label="Last done">{{ p["last_action"] or "" }}</td>
