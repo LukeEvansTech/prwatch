@@ -1,13 +1,13 @@
 {% macro checks(value, failing="") %}
-{% if value %}<span class="badge {{ {'green': 'ok', 'red': 'bad', 'pending': 'warn'}.get(value, '') }}" {% if failing %}title="{{ failing }}"{% endif %}>{{ {'green': 'Checks pass', 'red': 'Checks fail', 'pending': 'Checks running', 'none': 'No checks'}.get(value, value) }}</span>{% endif %}
+{% if value %}<span class="badge {{ CHECK_TONES.get(value, '') }}" {% if failing %}title="{{ failing }}"{% endif %}>{{ CHECK_WORDS.get(value, value) }}</span>{% endif %}
 {% endmacro %}
 
 {% macro state(value) %}
-<span class="badge {{ {'merged': 'ok', 'closed': 'warn'}.get(value, '') }}">{{ value | capitalize }}</span>
+<span class="badge {{ STATE_TONES.get(value, '') }}">{{ value | capitalize }}</span>
 {% endmacro %}
 
 {% macro action(a) %}
-<span class="badge {{ {'merged': 'ok', 'fixed': 'warn', 'reran': 'warn', 'handed-over': 'bad', 'closed': 'warn'}.get(a, '') }}">{{ {'handed-over': 'Handed to you', 'rebase': 'Rebase asked', 'reran': 'Checks rerun', 'left': 'Left'}.get(a, a | capitalize) }}</span>
+<span class="badge {{ ACTION_TONES.get(a, '') }}">{{ a | action_word }}</span>
 {% endmacro %}
 
 {% macro buttons(item) %}

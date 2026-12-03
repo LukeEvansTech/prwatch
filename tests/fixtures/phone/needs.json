@@ -1,0 +1,43 @@
+{
+  "published": true,
+  "as_of": "2026-01-02T12:41:00Z",
+  "headline": "Later pass: one still needs you",
+  "needs_you": [
+    {
+      "title": "example/widgets#12 plan shows a replace",
+      "why": "The plan replaces a resource; merging needs your say.",
+      "url": "https://github.com/example/widgets/pull/12",
+      "actions": [
+        {
+          "label": "Open the plan",
+          "url": "https://github.com/example/widgets/pull/12/checks",
+          "primary": true
+        }
+      ],
+      "command": "gh pr merge 12 -R example/widgets --squash"
+    },
+    {
+      "title": "A run waits for approval",
+      "why": "<b>x</b>",
+      "url": null,
+      "actions": [],
+      "command": ""
+    }
+  ],
+  "majors": [
+    {
+      "repo": "example/gadgets",
+      "pr": 7,
+      "url": "https://github.com/example/gadgets/pull/7",
+      "package": "sprocket",
+      "from": "3.4.0",
+      "to": "4.0.0",
+      "outcome": "merged",
+      "what_changed": "Drops the old config keys.",
+      "detail": "No key in use was dropped.",
+      "live_check": "The page answers 200 after the deploy.",
+      "actions": [],
+      "command": ""
+    }
+  ]
+}

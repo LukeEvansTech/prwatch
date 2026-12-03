@@ -1,0 +1,29 @@
+{
+  "configured": true,
+  "read_at": "2026-01-02T12:00:00Z",
+  "blocks": [
+    {
+      "kind": "h1",
+      "text": "Lessons"
+    },
+    {
+      "kind": "h2",
+      "text": "Terraform"
+    },
+    {
+      "kind": "li",
+      "text": "A replace in a plan always goes to a person."
+    },
+    {
+      "kind": "p",
+      "text": "Read before merging."
+    }
+  ],
+  "packages": [
+    {
+      "package": "planner",
+      "bumps": 1,
+      "trouble": 1
+    }
+  ]
+}
