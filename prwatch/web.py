@@ -1,5 +1,8 @@
 """Pages. Sign-in is the cluster's job: the route sits behind the gateway sign-in. Every page
-is a read of the app's own database; the one write is "Read now", which starts a sweep."""
+is a read of the app's own database. The writes are "Read now", which starts a sweep, and
+"Delegate", which records that an item is the loop's to finish. The loop reads those from
+/delegations, the one path the cluster serves without the sign-in: an entry there can only
+have come from a signed-in page. The list does not say who pressed the button."""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ import json
 import re
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -23,7 +26,14 @@ from .db import open_db
 HERE = Path(__file__).parent
 PAGE = 100
 # Actions that mean a bump did not simply go through.
-TROUBLE = ("fixed", "reran", "handed-over", "closed")
+TROUBLE = ("fixed", "reran", "handed-over", "closed", "rolled-back")
+# The only shapes a delegation can take.
+KEY = re.compile(r"[a-z0-9-]{1,80}")
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+PULL = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
+)
+DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 
 
 def github_url(value: object) -> str:
@@ -48,6 +58,24 @@ def ago(stamp: str) -> str:
     if minutes < 90:
         return f"{minutes} min ago"
     return f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago"
+
+
+def target(item: dict) -> dict | None:
+    """What the Delegate button sends for one item of a report: the need's key, and the pull
+    request when the item is about one. None when the item names neither, or names one pull
+    request in its fields and links to another: the report is the loop's, and a button must
+    not hand over something the row does not show."""
+    key = str(item.get("key") or "")
+    repo, pr = str(item.get("repo") or ""), item.get("pr")
+    named = bool(REPO.fullmatch(repo)) and isinstance(pr, int) and 0 < pr < 10**7
+    link = PULL.fullmatch(str(item.get("url") or ""))
+    if named and link and (link[1].lower(), int(link[2])) != (repo.lower(), pr):
+        return None
+    if not named:
+        repo, pr = (link[1], int(link[2])) if link else ("", 0)
+    if not KEY.fullmatch(key):
+        key = "pr" if repo else ""
+    return {"repo": repo, "pr": pr, "key": key} if key else None
 
 
 def whose(pr) -> str:
@@ -87,12 +115,31 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     db = opened or open_db(s.common.db_path)
     app = FastAPI(title="prwatch", docs_url=None, redoc_url=None)
     tpl = Jinja2Templates(directory=HERE / "templates")
-    tpl.env.filters.update(github_url=github_url, ago=ago, whose=whose)
+    tpl.env.filters.update(github_url=github_url, ago=ago, whose=whose, target=target)
     design.mount(app)
 
     def latest_report() -> tuple[dict, str]:
         row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
         return (json.loads(row["report"]), row["time"]) if row else ({}, "")
+
+    def delegations() -> list:
+        since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
+        return db.all(
+            "SELECT * FROM delegations WHERE time > ? ORDER BY time",
+            since.replace(microsecond=0).isoformat(),
+        )
+
+    def delegated() -> dict:
+        """When each item was delegated, by (repository, number, key). A stored report can
+        still name a repository by a name it had before a rename, so those lead here too."""
+        out = {(r["repo"].lower(), r["pr"], r["key"]): r["time"] for r in delegations()}
+        for old, new in db.get("renames", {}).items():
+            for (repo, pr, key), when in list(out.items()):
+                if repo == new.lower():
+                    out.setdefault((old, pr, key), when)
+        return out
+
+    app.state.delegated = delegated
 
     def page(request: Request, name: str, nav: str, **ctx):
         report, _ = latest_report()
@@ -117,6 +164,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             ),
             "needs_count": len(report.get("needs_you") or []),
             "open_count": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
+            "delegated": delegated(),
         }
         return tpl.TemplateResponse(request, name, {**base, **ctx})
 
@@ -200,6 +248,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                 "rebase",
                 "fixed",
                 "closed",
+                "rolled-back",
                 "handed-over",
                 "left",
                 "lesson",
@@ -259,6 +308,42 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         same_origin(request)
         threading.Thread(target=sweep.run, args=(db, s, "manual"), daemon=True).start()
         return RedirectResponse("/", status_code=303)
+
+    @app.post("/delegate")
+    async def delegate(request: Request):
+        same_origin(request)
+        form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
+        repo, key, back = form.get("repo", ""), form.get("key", ""), form.get("back", "/")
+        number = form.get("pr", "0")
+        if (
+            not KEY.fullmatch(key)
+            or (repo and not REPO.fullmatch(repo))
+            or not re.fullmatch(r"\d{1,7}", number)
+            or bool(repo) != (int(number) > 0)
+        ):
+            raise HTTPException(400, "That is not something the loop can be handed.")
+        repo = db.get("renames", {}).get(repo.lower(), repo)  # an old report's name for it
+        with db.tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)",
+                (
+                    repo,
+                    int(number),
+                    key,
+                    dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+                ),
+            )
+        ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
+        return RedirectResponse(back if ok else "/", status_code=303)
+
+    @app.get("/delegations")
+    def delegated_items():
+        """What the loop reads at the start of a pass. Served without the sign-in, so it holds
+        only what a delegation is: a repository, a number, a key and when."""
+        return [
+            {"time": r["time"], "repo": r["repo"], "pr": r["pr"], "key": r["key"]}
+            for r in delegations()
+        ]
 
     metrics.mount(
         app,

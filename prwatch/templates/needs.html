@@ -4,7 +4,7 @@
 <h1>Needs you</h1>
 {% if report %}
 <p class="muted">As the loop left it {{ when | ago }}.</p>
-{{ m.report_body(report) }}
+{{ m.report_body(report, delegated) }}
 {% else %}
 <div class="state">
   <h2>No pass has published yet</h2>

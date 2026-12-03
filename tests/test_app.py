@@ -7,7 +7,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from fieldkit import net, runs
-from prwatch import config, github, sweep
+from prwatch import config, github, sweep, web
 from prwatch.db import open_db
 from prwatch.web import ago, create_app, github_url, lesson_blocks
 
@@ -341,9 +341,28 @@ def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
     act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
     state["passes"] = [record(actions=[act])]
     sweep.run(db, s)
+    with db.tx() as c:
+        c.execute("INSERT INTO delegations VALUES (?, 1, 'pr', '2026-01-02')", (f"{OWNER}/shop",))
+        # The same delegation made later under the new name: the newer one is kept.
+        c.execute("INSERT INTO delegations VALUES (?, 1, 'pr', '2026-01-09')", (f"{OWNER}/store",))
+        c.execute("INSERT INTO delegations VALUES (?, 2, 'pr', '2026-01-02')", (f"{OWNER}/shop",))
     state["passes"], state["renamed"] = [], f"{OWNER}/store"
     state["open"] = [{**found(1), "repo": f"{OWNER}/store"}]
     sweep.run(db, s)
+    # A report stored before the rename still names the old repository: its button is the
+    # same delegation, shown as made and never recorded twice.
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    old_name = {"repo": f"{OWNER}/shop", "pr": "2", "key": "pr"}
+    assert client.post("/delegate", data=old_name).status_code == 303
+    assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 2
+    assert (f"{OWNER}/shop", 2, "pr") in web.create_app(s, db).state.delegated()
+    with db.tx() as c:
+        c.execute("UPDATE delegations SET time = '2026-01-02' WHERE pr = 2")
+    kept = db.all("SELECT repo, pr, time FROM delegations ORDER BY pr")
+    assert [tuple(r) for r in kept] == [
+        (f"{OWNER}/store", 1, "2026-01-09"),
+        (f"{OWNER}/store", 2, "2026-01-02"),
+    ]
     assert [r["repo"] for r in db.all("SELECT repo FROM prs WHERE number = 1")] == [
         f"{OWNER}/store"
     ]
@@ -381,3 +400,61 @@ def test_a_repository_moved_to_an_unwatched_account_keeps_its_name_and_gets_its_
         (f"{OWNER}/shop", 1, "merged"),
         (f"{OWNER}/shop", 2, "closed"),
     }
+
+
+def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
+    s, db, state = env
+    need = {"key": "shop-plan", "title": "shop#1 plan changes", "why": "w"}
+    loose = {"title": "shop#2", "url": f"https://github.com/{OWNER}/shop/pull/2", "why": "w"}
+    state["passes"] = [record(report={"date": "2026-01-02", "needs_you": [need, loose]})]
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    assert client.get("/").text.count("to the loop</button>") == 2
+    assert client.get("/delegations").json() == []
+    form = {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}
+    assert client.post("/delegate", data=form).status_code == 303
+    pull = {"repo": f"{OWNER}/shop", "pr": "2", "key": "pr", "back": "//evil.example"}
+    assert client.post("/delegate", data=pull).headers["location"] == "/"
+    listed = client.get("/delegations").json()
+    assert [(d["repo"], d["pr"], d["key"]) for d in listed] == [
+        ("", 0, "shop-plan"),
+        (f"{OWNER}/shop", 2, "pr"),
+    ]
+    home = client.get("/").text
+    assert home.count("Delegated") == 2 and home.count("Delegate again") == 2
+    assert "to the loop</button>" not in home
+    assert "Delegated" in client.get(f"/pr/{OWNER}/shop/2").text
+    assert f"Delegate {OWNER}/shop#1 to the loop" in client.get(f"/pr/{OWNER}/shop/1").text
+    # One not acted on in a week has to be made again.
+    with db.tx() as c:
+        c.execute("UPDATE delegations SET time = '2020-01-01T00:00:00+00:00'")
+    assert client.get("/delegations").json() == []
+    assert "to the loop</button>" in client.get("/").text
+
+
+def test_delegate_refuses_other_shapes_and_another_sites_form(env):
+    s, db, _ = env
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    for form in (
+        {"key": "Merge everything"},
+        {"key": "pr", "repo": "acme/shop; rm", "pr": "1"},
+        {"key": "pr", "repo": "acme/shop", "pr": "0"},
+        {"key": "pr", "pr": "3"},
+        {"key": "pr", "repo": "acme/shop", "pr": "x"},
+    ):
+        assert client.post("/delegate", data=form).status_code == 400, form
+    cross = client.post("/delegate", data={"key": "mam"}, headers={"sec-fetch-site": "cross-site"})
+    assert cross.status_code == 403
+    assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 0
+
+
+def test_a_report_item_names_what_the_button_sends():
+    link = "https://github.com/acme/shop/pull/7"
+    assert web.target({"key": "mam"}) == {"repo": "", "pr": 0, "key": "mam"}
+    linked = web.target({"url": link + "#issuecomment-1"})
+    assert linked == {"repo": "acme/shop", "pr": 7, "key": "pr"}
+    assert web.target({"key": "plan", "repo": "acme/shop", "pr": 7})["key"] == "plan"
+    assert web.target({"key": "Not A Key", "url": "https://example.com/acme/shop/pull/7"}) is None
+    # Fields naming one pull request and a link to another: no button.
+    assert web.target({"repo": "acme/other", "pr": 12, "url": link}) is None
+    assert web.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
