@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "pass-2",
+      "day": "2026-01-02",
+      "headline": "One thing needs you, one major went through"
+    },
+    {
+      "id": "pass-1",
+      "day": "2026-01-01",
+      "headline": "Quiet night: two merged"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "per_page": 50,
+  "total": 2
+}

@@ -1,0 +1,56 @@
+{
+  "items": [
+    {
+      "repo": "example/widgets",
+      "number": 9,
+      "title": "Tidy the layout",
+      "author": "someone",
+      "whose": "hand-written",
+      "draft": false,
+      "checks": "green",
+      "checks_word": "Checks pass",
+      "checks_tone": "ok",
+      "failing": "",
+      "conflict": true,
+      "created_at": "2025-12-29T10:30:00Z",
+      "url": "https://github.com/example/widgets/pull/9",
+      "last_action": ""
+    },
+    {
+      "repo": "example/widgets",
+      "number": 12,
+      "title": "Update terraform plan",
+      "author": "renovate[bot]",
+      "whose": "loop",
+      "draft": false,
+      "checks": "red",
+      "checks_word": "Checks fail",
+      "checks_tone": "bad",
+      "failing": "plan",
+      "conflict": false,
+      "created_at": "2026-01-01T09:00:00Z",
+      "url": "https://github.com/example/widgets/pull/12",
+      "last_action": "reran: Flaky plan check"
+    },
+    {
+      "repo": "example/gadgets",
+      "number": 8,
+      "title": "Update sprocket to v4.0.1",
+      "author": "renovate[bot]",
+      "whose": "loop",
+      "draft": true,
+      "checks": "pending",
+      "checks_word": "Checks running",
+      "checks_tone": "warn",
+      "failing": "",
+      "conflict": false,
+      "created_at": "2026-01-02T05:00:00Z",
+      "url": "https://github.com/example/gadgets/pull/8",
+      "last_action": ""
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "per_page": 50,
+  "total": 3
+}

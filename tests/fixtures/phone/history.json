@@ -1,0 +1,59 @@
+{
+  "items": [
+    {
+      "time": "2026-01-02T06:39:00Z",
+      "repo": "example/widgets",
+      "pr": 12,
+      "title": "Update terraform plan",
+      "url": "https://github.com/example/widgets/pull/12",
+      "action": "reran",
+      "action_word": "Checks rerun",
+      "action_tone": "warn",
+      "why": "Flaky plan check",
+      "deploy": "",
+      "package": "planner",
+      "from": "",
+      "to": "",
+      "ended": null,
+      "ended_tone": ""
+    },
+    {
+      "time": "2026-01-02T06:38:00Z",
+      "repo": "example/widgets",
+      "pr": 12,
+      "title": "Update terraform plan",
+      "url": "https://github.com/example/widgets/pull/12",
+      "action": "handed-over",
+      "action_word": "Handed to you",
+      "action_tone": "bad",
+      "why": "Plan replaces a resource",
+      "deploy": "",
+      "package": "",
+      "from": "",
+      "to": "",
+      "ended": null,
+      "ended_tone": ""
+    },
+    {
+      "time": "2026-01-02T06:35:00Z",
+      "repo": "example/gadgets",
+      "pr": 7,
+      "title": "Update sprocket to v4",
+      "url": "https://github.com/example/gadgets/pull/7",
+      "action": "merged",
+      "action_word": "Merged",
+      "action_tone": "ok",
+      "why": "Major bump, live check passed",
+      "deploy": "rolled out",
+      "package": "sprocket",
+      "from": "3.4.0",
+      "to": "4.0.0",
+      "ended": "merged",
+      "ended_tone": "ok"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "per_page": 50,
+  "total": 3
+}
