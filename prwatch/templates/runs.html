@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Runs{% endblock %}
 {% block main %}
 <h1>Runs</h1>
@@ -11,8 +11,8 @@
       <tbody>
         {% for r in loop_runs %}
         <tr>
-          <td class="num">{{ (r["started"] or r["finished"])[:16] | replace("T", " ") }}</td>
-          <td data-label="Outcome">{% if r["outcome"] %}<span class="badge {{ {'changed': 'ok', 'nothing': 'ok', 'partial': 'warn'}.get(r['outcome'], 'bad') }}">{{ r["outcome"] | capitalize }}</span>{% elif r["finished"] == "" %}<span class="badge warn">No finish</span>{% endif %}</td>
+          <td class="num">{{ (r["started"] or r["finished"]) | local }}</td>
+          <td data-label="Outcome">{% if r["outcome"] %}{{ fkp.badge(r["outcome"] | capitalize, OUTCOME_TONES.get(r["outcome"], "bad")) }}{% elif r["finished"] == "" %}{{ fkp.badge("No finish", "warn") }}{% endif %}</td>
           <td class="r num" data-label="Took">{% if r["duration_s"] %}{{ (r["duration_s"] / 60) | round | int }} min{% endif %}</td>
           <td class="r num" data-label="Acted on">{{ r["acted"] or "" }}</td>
           <td data-label="Summary">
@@ -26,7 +26,7 @@
     </table>
   </div>
   {% else %}
-  <div class="state"><h3>No pass on record</h3></div>
+  {{ fkp.empty("No pass on record") }}
   {% endif %}
 </section>
 <section class="panel">
@@ -37,8 +37,8 @@
       <tbody>
         {% for r in mine %}
         <tr>
-          <td class="num">{{ r["started"][:16] }}</td>
-          <td data-label="Status"><span class="badge {{ {'success': 'ok', 'partial': 'warn', 'running': ''}.get(r['status'], 'bad') }}">{{ r["status"] | capitalize }}</span></td>
+          <td class="num">{{ r["started"] | local }}</td>
+          <td data-label="Status">{{ fkp.run_badge(r["status"]) }}</td>
           <td data-label="Why">{{ r["trigger"] }}{% if r["error"] %}: {{ r["error"] }}{% endif %}</td>
         </tr>
         {% endfor %}

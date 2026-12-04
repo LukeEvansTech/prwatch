@@ -24,7 +24,10 @@
           "seconds": 0.75,
           "partial": false
         }
-      ]
+      ],
+      "state_label": "Succeeded",
+      "tone": "ok",
+      "summary": "3 listings read."
     }
   ],
   "page": 1,

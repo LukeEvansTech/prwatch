@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% import "_macros.html" as m %}
+{% import "fieldkit_page.html" as fkp %}
 {% block title %}{{ repo }}#{{ number }}{% endblock %}
 {% block main %}
 <h1>{{ repo }}#{{ number }}</h1>
@@ -19,7 +20,7 @@
   {% for a in acts %}
   <div class="item">
     <div>
-      <b>{{ m.action(a["action"]) }} <span class="num">{{ a["time"][:16] | replace("T", " ") }}</span></b>
+      <b>{{ m.action(a["action"]) }} <span class="num">{{ a["time"] | local }}</span></b>
       <p>{{ a["why"] }}</p>
       {% if a["package"] %}<small><a href="/history?package={{ a['package'] | urlencode }}">{{ a["package"] }}</a> {{ a["from_v"] }} → {{ a["to_v"] }}{% if a["major"] %} · major{% endif %}</small>{% endif %}
       {% if a["verdict"] %}<small>Verdict: {{ a["verdict"] }}</small>{% endif %}
@@ -27,7 +28,7 @@
     </div>
   </div>
   {% else %}
-  <div class="state"><h3>The loop has not acted on this one</h3></div>
+  {{ fkp.empty("The loop has not acted on this one") }}
   {% endfor %}
 </section>
 {% endblock %}

@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Lessons{% endblock %}
 {% block main %}
 <h1>Lessons</h1>
@@ -12,9 +12,7 @@
   {% endfor %}
 </section>
 {% else %}
-<div class="state">
-  <h2>{{ "Lessons not read yet" if configured else "No lessons file configured" }}</h2>
-</div>
+{{ fkp.empty("Lessons not read yet" if configured else "No lessons file configured") }}
 {% endif %}
 <section class="panel">
   <header><h2>Packages that needed more than a merge</h2></header>
@@ -32,7 +30,7 @@
     </tbody>
   </table>
   {% else %}
-  <div class="state"><h3>None so far</h3></div>
+  {{ fkp.empty("None so far") }}
   {% endif %}
 </section>
 {% endblock %}

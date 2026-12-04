@@ -7,9 +7,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from fieldkit import net, runs
+from fieldkit.pages import ago
 from prwatch import config, github, sweep, web
 from prwatch.db import open_db
-from prwatch.web import ago, create_app, github_url, lesson_blocks
+from prwatch.web import create_app, github_url, lesson_blocks
 
 OWNER = "acme"
 
@@ -224,8 +225,10 @@ def test_read_now_refuses_another_sites_form(env):
 
 
 def test_small_helpers():
+    # The log store writes nine digits of a second: the shared filter must read them.
     assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")
-    assert ago("2020-01-01 06:40:00").endswith("days ago") and ago("nonsense") == ""
+    assert ago("2020-01-01 06:40:00").endswith("days ago")
+    assert ago("nonsense") == "never"
     assert github_url("https://github.com/a/b") and not github_url("https://github.com.evil/x")
     assert lesson_blocks("# T\n\n## Repo\n- one\nplain") == [
         ("h1", "T"),
