@@ -31,7 +31,7 @@
   {{ fkp.badge("Delegated", "ok") }} <span class="muted">{{ fkp.when(when, relative=True) }}. The loop takes it on its next pass.</span>
   <button class="btn" type="submit">Delegate again</button>
   {% else %}
-  <button class="btn" type="submit">Delegate {% if t["repo"] %}{{ t["repo"] }}#{{ t["pr"] }} {% endif %}to the loop</button>
+  <button class="btn" type="submit"{% if t["repo"] %} aria-label="Delegate {{ t['repo'] }}#{{ t['pr'] }} to the loop"{% endif %}>Delegate to the loop</button>
   {% endif %}
 </form>
 {% endif %}
@@ -40,7 +40,7 @@
 {% macro report_body(report, delegated=none) %}
 {% if report.get("headline") %}<p>{{ report["headline"] }}</p>{% endif %}
 <section class="panel">
-  <header><h2>Needs you</h2></header>
+  {{ fkp.panel_head("Needs you") }}
   {% for n in report.get("needs_you") or [] %}
   <div class="item">
     <div>
@@ -55,7 +55,7 @@
   {% endfor %}
 </section>
 <section class="panel">
-  <header><h2>Majors</h2></header>
+  {{ fkp.panel_head("Majors") }}
   {% for m in report.get("majors") or [] %}
   <div class="item">
     <div>

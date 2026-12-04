@@ -6,7 +6,7 @@
 <p class="muted">What the loop has learned, as it reads it at the start of every pass. Read from GitHub {{ fkp.when(read, relative=True) }}.</p>
 <section class="panel">
   {% for kind, text in blocks %}
-  {% if kind == "h1" %}{% elif kind == "h2" %}<header><h2>{{ text }}</h2></header>
+  {% if kind == "h1" %}{% elif kind == "h2" %}{{ fkp.panel_head(text) }}
   {% elif kind == "li" %}<p>• {{ text }}</p>
   {% else %}<p>{{ text }}</p>{% endif %}
   {% endfor %}
@@ -15,7 +15,7 @@
 {{ fkp.empty("Lessons not read yet" if configured else "No lessons file configured") }}
 {% endif %}
 <section class="panel">
-  <header><h2>Packages that needed more than a merge</h2></header>
+  {{ fkp.panel_head("Packages that needed more than a merge") }}
   {% if biting %}
   <table>
     <thead><tr><th>Package</th><th class="r">Times acted on</th><th class="r">Needed a fix, rerun, close or you</th></tr></thead>

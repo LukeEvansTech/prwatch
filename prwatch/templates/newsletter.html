@@ -3,10 +3,10 @@
 {% block title %}{% set v = report.get("date") or when %}{{ fk.day(v) if fk.date(v) else v }}{% endblock %}
 {% block main %}
 {% set v = report.get("date") or when %}
-<h1>{{ fkp.day(v) if fk.date(v) else v }}</h1>
+<h1>{{ fkp.day(v, as_written=true) }}</h1>
 {{ m.report_body(report) }}
 <section class="panel">
-  <header><h2>Hand-written pull requests</h2></header>
+  {{ fkp.panel_head("Hand-written pull requests") }}
   {% for h in report.get("handwritten") or [] %}
   <div class="item">
     <div>

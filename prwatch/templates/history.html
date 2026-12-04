@@ -7,7 +7,7 @@
   f["action"], "Everything", "n") }}
 {% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
 <section class="panel">
-  <header><h2>What the loop did</h2></header>
+  {{ fkp.panel_head("What the loop did") }}
   {% if acts %}
   <div class="scroll">
     <table>
@@ -33,7 +33,7 @@
 </section>
 {% if ended %}
 <section class="panel">
-  <header><h2>Ended without the loop</h2></header>
+  {{ fkp.panel_head("Ended without the loop") }}
   <div class="scroll">
     <table>
       <thead><tr><th>Pull request</th><th>Ended</th><th>When</th><th>By</th></tr></thead>
