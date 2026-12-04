@@ -107,6 +107,14 @@ def _renamed(db: DB, old: str, new: str) -> None:
     db.put("renames", {**names, old.lower(): new})
     with db.tx() as c:
         c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
+        # Where both names hold the same delegation, the newer press is the one kept.
+        c.execute(
+            "DELETE FROM delegations WHERE repo = ? AND EXISTS (SELECT 1 FROM delegations d"
+            " WHERE d.repo = ? AND d.pr = delegations.pr AND d.key = delegations.key"
+            " AND d.time >= delegations.time)",
+            (old, new),
+        )
+        c.execute("UPDATE OR REPLACE delegations SET repo = ? WHERE repo = ?", (new, old))
         c.execute(
             "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
             (old, new),

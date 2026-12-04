@@ -1,17 +1,25 @@
 # prwatch
 
-A read-only dashboard for the pull requests of one or more GitHub accounts, and for the
+A dashboard for the pull requests of one or more GitHub accounts, and for the
 automated sweep that works them. The sweep (a scheduled agent that merges dependency bumps,
 fixes what a small change can fix and hands the rest to a person) stays where it is; this app
 shows what is open, what needs a person, what the sweep did to every pull request and what it
 has learned.
 
-It decides nothing and changes nothing outside its own database.
+It decides nothing and changes nothing outside its own database. The **Delegate** button
+records that an item is the sweep's to finish; the sweep reads the list from `/delegations` at
+the start of its next pass.
+
+Put every path behind a sign-in except `GET /delegations`, which the sweep has to reach, and
+serve that one on a private network only: it lists a repository, a number, a key and a time
+for each delegated item, private repositories included. That way a delegation can only come
+from a signed-in page.
 
 ## Pages
 
 - **Needs you**: what the sweep's last pass handed over, each with why, the page to act on and
-  the command to paste.
+  the command to paste. **Delegate to the loop** hands an item back to the sweep
+  as your go-ahead for that one item; an open pull request's own page has the same button.
 - **Pull requests**: every open pull request, its checks, whose it is (the sweep's or
   hand-written) and the last thing the sweep did to it.
 - **History**: everything the sweep did, by pull request, package and outcome, and the pull
