@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% import "_macros.html" as m %}
+{% import "fieldkit_page.html" as fkp %}
 {% block title %}Needs you{% endblock %}
 {% block main %}
 <h1>Needs you</h1>
@@ -6,9 +7,6 @@
 <p class="muted">As the loop left it {{ when | ago }}.</p>
 {{ m.report_body(report, delegated) }}
 {% else %}
-<div class="state">
-  <h2>No pass has published yet</h2>
-  <p class="muted">The loop publishes what it did at the end of each pass; the first one appears here.</p>
-</div>
+{{ fkp.empty("No pass has published yet", "The loop publishes what it did at the end of each pass; the first one appears here.") }}
 {% endif %}
 {% endblock %}

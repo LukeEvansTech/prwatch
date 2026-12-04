@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Newsletters{% endblock %}
 {% block main %}
 <h1>Newsletters</h1>
@@ -11,7 +11,7 @@
     </div>
   </div>
   {% else %}
-  <div class="state"><h2>None yet</h2><p class="muted">The first pass of each day carries that morning's report.</p></div>
+  {{ fkp.empty("None yet", "The first pass of each day carries that morning's report.") }}
   {% endfor %}
 </section>
 {% endblock %}

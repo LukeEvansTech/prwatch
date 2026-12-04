@@ -1,14 +1,13 @@
+{% import "fieldkit_page.html" as fkp %}
+
+{# A pull request's checks, with the failing check's name on hover. #}
 {% macro checks(value, failing="") %}
-{% if value %}<span class="badge {{ CHECK_TONES.get(value, '') }}" {% if failing %}title="{{ failing }}"{% endif %}>{{ CHECK_WORDS.get(value, value) }}</span>{% endif %}
+{%- if value %}{{ fkp.badge(CHECK_WORDS.get(value, value), CHECK_TONES.get(value, ""), failing) }}{% endif -%}
 {% endmacro %}
 
-{% macro state(value) %}
-<span class="badge {{ STATE_TONES.get(value, '') }}">{{ value | capitalize }}</span>
-{% endmacro %}
+{% macro state(value) %}{{ fkp.badge(value | capitalize, STATE_TONES.get(value, "")) }}{% endmacro %}
 
-{% macro action(a) %}
-<span class="badge {{ ACTION_TONES.get(a, '') }}">{{ a | action_word }}</span>
-{% endmacro %}
+{% macro action(a) %}{{ fkp.badge(a | action_word, ACTION_TONES.get(a, "")) }}{% endmacro %}
 
 {% macro buttons(item) %}
 <div class="acts wrap">
@@ -29,7 +28,7 @@
   <input type="hidden" name="key" value="{{ t['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if when %}
-  <span class="badge ok">Delegated</span> <span class="muted">{{ when | ago }}. The loop takes it on its next pass.</span>
+  {{ fkp.badge("Delegated", "ok") }} <span class="muted">{{ when | ago }}. The loop takes it on its next pass.</span>
   <button class="btn" type="submit">Delegate again</button>
   {% else %}
   <button class="btn" type="submit">Delegate {% if t["repo"] %}{{ t["repo"] }}#{{ t["pr"] }} {% endif %}to the loop</button>
@@ -52,7 +51,7 @@
     </div>
   </div>
   {% else %}
-  <div class="state"><h3>Nothing needs you</h3></div>
+  {{ fkp.empty("Nothing needs you") }}
   {% endfor %}
 </section>
 <section class="panel">
@@ -62,7 +61,7 @@
     <div>
       <b>{% if m.get("url") | github_url %}<a href="{{ m['url'] | github_url }}">{{ m.get("repo") }}#{{ m.get("pr") }}</a>{% else %}{{ m.get("repo") }}#{{ m.get("pr") }}{% endif %}
         {{ m.get("package") }} <span class="num">{{ m.get("from") }} → {{ m.get("to") }}</span>
-        <span class="badge">{{ m.get("outcome") }}</span></b>
+        {{ fkp.badge(m.get("outcome")) }}</b>
       {% if m.get("what_changed") %}<p>{{ m["what_changed"] }}</p>{% endif %}
       {% if m.get("detail") %}<p class="muted">{{ m["detail"] }}</p>{% endif %}
       {% if m.get("live_check") %}<p class="muted">{{ m["live_check"] }}</p>{% endif %}
@@ -70,7 +69,7 @@
     </div>
   </div>
   {% else %}
-  <div class="state"><h3>No majors</h3></div>
+  {{ fkp.empty("No majors") }}
   {% endfor %}
 </section>
 {% endmacro %}

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from fieldkit import api, design, metrics, runs, scheduler
+from fieldkit import api, design, metrics, pages, runs, scheduler
 from fieldkit.db import DB
 
 from . import sweep
@@ -61,6 +61,16 @@ CHECK_WORDS = {
 }
 CHECK_TONES = {"green": "ok", "red": "bad", "pending": "warn"}
 STATE_TONES = {"merged": "ok", "closed": "warn"}
+# A pass of the loop: anything not listed went wrong.
+OUTCOME_TONES = {"changed": "ok", "nothing": "ok", "partial": "warn"}
+TABS = [
+    ("needs", "Needs you", "/"),
+    ("prs", "Pull requests", "/prs"),
+    ("history", "History", "/history"),
+    ("runs", "Runs", "/runs"),
+    ("news", "Newsletters", "/newsletters"),
+    ("lessons", "Lessons", "/lessons"),
+]
 
 
 def action_word(action: str) -> str:
@@ -93,17 +103,19 @@ def parse_time(stamp: str) -> dt.datetime | None:
     return then if then.tzinfo else then.replace(tzinfo=dt.timezone.utc)
 
 
-def ago(stamp: str) -> str:
-    """'3 h ago' from an ISO or ledger timestamp in UTC; '' when it cannot be read."""
-    then = parse_time(stamp)
-    if then is None:
-        return ""
-    minutes = int((dt.datetime.now(dt.timezone.utc) - then).total_seconds() // 60)
-    if minutes < 1:
-        return "just now"
-    if minutes < 90:
-        return f"{minutes} min ago"
-    return f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago"
+def pass_item(row) -> tuple[str, str]:
+    """The loop's last pass as a (tone, text) item of the status line."""
+    if not row:
+        return "warn", "No pass on record"
+    tone = OUTCOME_TONES.get(row["outcome"], "bad")
+    return tone, f"Last pass {pages.ago(row['finished'])}: {row['outcome']}"
+
+
+def source_item(row) -> tuple[str, str]:
+    """An account the last read could not show in full."""
+    if row["partial"]:
+        return "warn", f"{row['name']}: read in part"
+    return "bad", f"{row['name']}: not read ({row['error'] or 'no result'})"
 
 
 def target(item: dict) -> dict | None:
@@ -209,14 +221,18 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     app = FastAPI(title="prwatch", docs_url=None, redoc_url=None)
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(
-        github_url=github_url, ago=ago, whose=whose, action_word=action_word, target=target
+        github_url=github_url, whose=whose, action_word=action_word, target=target
     )
     tpl.env.globals.update(
         ACTION_TONES=ACTION_TONES,
         CHECK_WORDS=CHECK_WORDS,
         CHECK_TONES=CHECK_TONES,
         STATE_TONES=STATE_TONES,
+        OUTCOME_TONES=OUTCOME_TONES,
+        WHO=[("hand-written", "Hand-written"), ("loop", "The loop's")],
+        CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
     )
+    pages.register(tpl.env, "prwatch", TABS, tz=s.common.timezone)
     design.mount(app)
 
     def delegations() -> list:
@@ -241,26 +257,29 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def page(request: Request, name: str, nav: str, **ctx):
         report, _ = latest_report(db)
         last = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+        loop_last = db.one(
+            "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
+        )
+        # What the last read could not show, so a stale page says which part is stale.
+        unread = (
+            db.all(
+                "SELECT name, error, partial FROM run_sources WHERE run_id = ?"
+                " AND (error IS NOT NULL OR count IS NULL OR partial) ORDER BY name",
+                last["id"],
+            )
+            if last
+            else []
+        )
         base = {
             "nav": nav,
             "version": s.common.version,
             "last": last,
-            # What the last read could not show, so a stale page says which part is stale.
-            "unread": (
-                db.all(
-                    "SELECT name, error, partial FROM run_sources WHERE run_id = ?"
-                    " AND (error IS NOT NULL OR count IS NULL OR partial) ORDER BY name",
-                    last["id"],
-                )
-                if last
-                else []
-            ),
             "running": runs.busy(db),
-            "loop_last": db.one(
-                "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
-            ),
-            "needs_count": len(report.get("needs_you") or []),
-            "open_count": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
+            "status_extra": [pass_item(loop_last)] + [source_item(u) for u in unread],
+            "counts": {
+                "needs": len(report.get("needs_you") or []) or None,
+                "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
+            },
             "delegated": delegated(),
         }
         return tpl.TemplateResponse(request, name, {**base, **ctx})
@@ -287,7 +306,6 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             prs=shown,
             total=len(rows),
             owners=s.owners,
-            f={"owner": owner, "who": who, "checks": checks},
         )
 
     @app.get("/pr/{owner}/{name}/{number}", response_class=HTMLResponse)
@@ -324,11 +342,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "history.html",
             "history",
             acts=rows[:PAGE],
-            more=len(rows) > PAGE,
-            n=n,
+            pg=pages.pager(n, PAGE, more=len(rows) > PAGE),
             ended=ended if n == 1 and not (repo or package or action) else [],
             f={"repo": repo, "package": package, "action": action},
-            actions=ACTIONS,
+            actions=[(a, a.capitalize()) for a in ACTIONS],
         )
 
     @app.get("/runs", response_class=HTMLResponse)
