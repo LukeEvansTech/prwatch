@@ -28,7 +28,7 @@
   <input type="hidden" name="key" value="{{ t['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if when %}
-  {{ fkp.badge("Delegated", "ok") }} <span class="muted">{{ when | ago }}. The loop takes it on its next pass.</span>
+  {{ fkp.badge("Delegated", "ok") }} <span class="muted">{{ fkp.when(when, relative=True) }}. The loop takes it on its next pass.</span>
   <button class="btn" type="submit">Delegate again</button>
   {% else %}
   <button class="btn" type="submit">Delegate {% if t["repo"] %}{{ t["repo"] }}#{{ t["pr"] }} {% endif %}to the loop</button>

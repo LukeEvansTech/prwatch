@@ -30,7 +30,7 @@
     ],
     "state_label": "Succeeded",
     "tone": "ok",
-    "summary": "3 listings read."
+    "summary": "3 pull requests read."
   },
   "last_success_at": "2026-01-02T12:30:09Z",
   "next_run_at": "2026-01-03T07:15:00Z",

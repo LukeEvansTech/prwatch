@@ -1,8 +1,9 @@
 {% extends "base.html" %}{% import "_macros.html" as m %}
 {% import "fieldkit_page.html" as fkp %}
-{% block title %}{{ report.get("date") or "Newsletter" }}{% endblock %}
+{% block title %}{% set v = report.get("date") or when %}{{ fk.day(v) if fk.date(v) else v }}{% endblock %}
 {% block main %}
-<h1>{{ report.get("date") or when[:10] }}</h1>
+{% set v = report.get("date") or when %}
+<h1>{{ fkp.day(v) if fk.date(v) else v }}</h1>
 {{ m.report_body(report) }}
 <section class="panel">
   <header><h2>Hand-written pull requests</h2></header>
@@ -10,7 +11,7 @@
   <div class="item">
     <div>
       <b>{% if h.get("url") | github_url %}<a href="{{ h['url'] | github_url }}">{{ h.get("title") }}</a>{% else %}{{ h.get("title") }}{% endif %}</b>
-      <small>{% if h.get("age_days") is not none %}{{ h["age_days"] }} days old{% endif %}{% if h.get("checks") %} · checks {{ h["checks"] }}{% endif %}{% if h.get("open_threads") %} · {{ h["open_threads"] }} review comments{% endif %}</small>
+      <small>{% if h.get("age_days") is not none %}{{ fkp.count(h["age_days"], "day") }} old{% endif %}{% if h.get("checks") %} · checks {{ h["checks"] }}{% endif %}{% if h.get("open_threads") %} · {{ fkp.count(h["open_threads"], "review comment") }}{% endif %}</small>
     </div>
   </div>
   {% else %}

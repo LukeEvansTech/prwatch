@@ -105,10 +105,9 @@ def parse_time(stamp: str) -> dt.datetime | None:
 
 def pass_item(row) -> tuple[str, str]:
     """The loop's last pass as a (tone, text) item of the status line."""
-    if not row:
-        return "warn", "No pass on record"
-    tone = OUTCOME_TONES.get(row["outcome"], "bad")
-    return tone, f"Last pass {pages.ago(row['finished'])}: {row['outcome']}"
+    last = row and {"status": row["outcome"], "finished": row["finished"]}
+    tone = OUTCOME_TONES.get(row["outcome"], "bad") if row else None
+    return pages.run_item(last, done="Last pass", never="No pass on record", tone=tone)
 
 
 def source_item(row) -> tuple[str, str]:
@@ -500,6 +499,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         db=db,
         next_run=lambda: scheduler.next_time(s.schedule, s.common.timezone),
         delivered=sweep.DELIVERED,
+        items=("pull request", "pull requests"),
     )
 
     @app.get("/api/v1/needs")

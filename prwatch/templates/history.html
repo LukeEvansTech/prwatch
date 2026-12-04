@@ -42,7 +42,7 @@
         <tr>
           <td><a href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["repo"] }}#{{ p["number"] }}</a><br /><span class="muted">{{ p["title"] }}</span></td>
           <td data-label="Ended">{{ m.state(p["state"]) }}</td>
-          <td class="num" data-label="When">{{ p["closed_at"] | ago }}</td>
+          <td class="num" data-label="When">{{ fkp.when(p["closed_at"], relative=True) }}</td>
           <td data-label="By">{{ p["merged_by"] }}</td>
         </tr>
         {% endfor %}

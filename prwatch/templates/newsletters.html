@@ -6,7 +6,7 @@
   {% for d in days %}
   <div class="item">
     <div>
-      <b><a href="/newsletters/{{ d['id'] | urlencode }}">{{ d["day"] }}</a></b>
+      <b><a href="/newsletters/{{ d['id'] | urlencode }}">{{ fkp.day(d["day"]) if fk.date(d["day"]) else d["day"] }}</a></b>
       <small>{{ d["report"].get("headline") or "" }}</small>
     </div>
   </div>

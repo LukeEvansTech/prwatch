@@ -7,7 +7,7 @@
 <p>{{ pr["title"] }}</p>
 <p class="row">
   {{ m.state(pr["state"]) }} {{ m.checks(pr["checks"], pr["failing"]) }}
-  <span class="muted">{{ pr | whose }}, by {{ pr["author"] }}, opened {{ pr["created"] | ago }}{% if pr["merged_by"] %}, merged by {{ pr["merged_by"] }}{% endif %}</span>
+  <span class="muted">{{ pr | whose }}, by {{ pr["author"] }}, opened {{ fkp.when(pr["created"], relative=True) }}{% if pr["merged_by"] %}, merged by {{ pr["merged_by"] }}{% endif %}</span>
 </p>
 {% if pr["failing"] %}<p>Failing: {{ pr["failing"] }}</p>{% endif %}
 <p><a class="btn primary" href="{{ pr['url'] | github_url }}">Open pull request</a></p>
