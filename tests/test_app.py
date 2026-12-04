@@ -229,6 +229,11 @@ def test_small_helpers():
     assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")
     assert ago("2020-01-01 06:40:00").endswith("days ago")
     assert ago("nonsense") == "never"
+    # An outcome the app does not know is still shown as gone wrong.
+    old = "2020-01-01T06:40:00Z"
+    assert web.pass_item({"outcome": "nothing", "finished": old})[0] == "ok"
+    assert web.pass_item({"outcome": "odd", "finished": old})[0] == "bad"
+    assert web.pass_item(None) == ("warn", "No pass on record")
     assert github_url("https://github.com/a/b") and not github_url("https://github.com.evil/x")
     assert lesson_blocks("# T\n\n## Repo\n- one\nplain") == [
         ("h1", "T"),

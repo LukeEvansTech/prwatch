@@ -23,7 +23,7 @@
             {% if p["draft"] %}{{ fkp.badge("Draft") }}{% endif %}
             <br /><a class="muted" href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["title"] }}</a>
           </td>
-          <td class="num nowrap" data-label="Opened">{{ p["created"] | ago }}</td>
+          <td class="num nowrap" data-label="Opened">{{ fkp.when(p["created"], relative=True) }}</td>
           <td data-label="Checks">{{ m.checks(p["checks"], p["failing"]) }}{% if p["mergeable"] == "dirty" %} {{ fkp.badge("Conflict", "bad") }}{% endif %}</td>
           <td data-label="Whose">{{ p | whose }}<br /><span class="muted">{{ p["author"] }}</span></td>
           <td data-label="Last done">{{ p["last_action"] or "" }}</td>
