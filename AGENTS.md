@@ -1,6 +1,6 @@
 # prwatch agent guide
 
-Read-only dashboard of open pull requests and of an automated sweep's work. `README.md` covers
+Dashboard of open pull requests and of an automated sweep's work. `README.md` covers
 what it shows and how to run it; this file holds what the code does not say.
 
 - Pipeline: `prwatch/sweep.py` `run()` reads each account from GitHub (`github.py`), the

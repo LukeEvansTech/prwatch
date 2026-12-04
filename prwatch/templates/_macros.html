@@ -19,7 +19,26 @@
 {% if item.get("command") %}<code class="cmd">{{ item["command"] }}</code>{% endif %}
 {% endmacro %}
 
-{% macro report_body(report) %}
+{# The Delegate button for one item, and when it was last pressed. t is the item's target.
+   The button stays after a press: a later pass can hand the same item back for a new reason. #}
+{% macro delegate(t, delegated, back) %}
+{% if t %}{% set when = delegated.get((t["repo"] | lower, t["pr"], t["key"])) %}
+<form method="post" action="/delegate" class="row">
+  <input type="hidden" name="repo" value="{{ t['repo'] }}">
+  <input type="hidden" name="pr" value="{{ t['pr'] }}">
+  <input type="hidden" name="key" value="{{ t['key'] }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  {% if when %}
+  <span class="badge ok">Delegated</span> <span class="muted">{{ when | ago }}. The loop takes it on its next pass.</span>
+  <button class="btn" type="submit">Delegate again</button>
+  {% else %}
+  <button class="btn" type="submit">Delegate {% if t["repo"] %}{{ t["repo"] }}#{{ t["pr"] }} {% endif %}to the loop</button>
+  {% endif %}
+</form>
+{% endif %}
+{% endmacro %}
+
+{% macro report_body(report, delegated=none) %}
 {% if report.get("headline") %}<p>{{ report["headline"] }}</p>{% endif %}
 <section class="panel">
   <header><h2>Needs you</h2></header>
@@ -29,6 +48,7 @@
       <b>{% if n.get("url") | github_url %}<a href="{{ n['url'] | github_url }}">{{ n.get("title") }}</a>{% else %}{{ n.get("title") }}{% endif %}</b>
       <p>{{ n.get("why") }}</p>
       {{ buttons(n) }}
+      {% if delegated is not none %}{{ delegate(n | target, delegated, "/") }}{% endif %}
     </div>
   </div>
   {% else %}

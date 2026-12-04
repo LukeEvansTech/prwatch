@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS actions (
 );
 CREATE INDEX IF NOT EXISTS actions_pr ON actions (repo, pr);
 CREATE INDEX IF NOT EXISTS actions_package ON actions (package);
+-- Items handed to the loop with the Delegate button. key is the need's key, or "pr".
+CREATE TABLE IF NOT EXISTS delegations (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    pr INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (repo, pr, key)
+);
 -- The loop's own run records (start and finish merged), kept past the log store's retention.
 CREATE TABLE IF NOT EXISTS loop_runs (
     run TEXT PRIMARY KEY,
