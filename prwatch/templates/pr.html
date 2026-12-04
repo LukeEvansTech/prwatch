@@ -20,7 +20,7 @@
   {% for a in acts %}
   <div class="item">
     <div>
-      <b>{{ m.action(a["action"]) }} <span class="num">{{ a["time"] | local }}</span></b>
+      <b>{{ m.action(a["action"]) }} {{ fkp.when(a["time"]) }}</b>
       <p>{{ a["why"] }}</p>
       {% if a["package"] %}<small><a href="/history?package={{ a['package'] | urlencode }}">{{ a["package"] }}</a> {{ a["from_v"] }} → {{ a["to_v"] }}{% if a["major"] %} · major{% endif %}</small>{% endif %}
       {% if a["verdict"] %}<small>Verdict: {{ a["verdict"] }}</small>{% endif %}

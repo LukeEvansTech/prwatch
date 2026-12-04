@@ -5,29 +5,6 @@
 </form>
 {% endblock %}
 {% block status %}
-{#- One line for the app's own read, the loop's last pass and any account not read. -#}
-{%- set items = [] -%}
-{%- if running -%}
-{%- set _ = items.append(("", "Reading now")) -%}
-{%- elif last -%}
-{%- set word, tone = fk.state(last["status"]) -%}
-{%- set said = "GitHub read " ~ ((last["finished"] or last["started"]) | ago) -%}
-{%- if last["status"] != "success" %}{% set said = said ~ ": " ~ word %}{% endif -%}
-{%- set _ = items.append((tone, said)) -%}
-{%- else -%}
-{%- set _ = items.append(("warn", "Nothing read yet")) -%}
-{%- endif -%}
-{%- if loop_last -%}
-{%- set _ = items.append((OUTCOME_TONES.get(loop_last["outcome"], "bad"),
-  "Last pass " ~ (loop_last["finished"] | ago) ~ ": " ~ loop_last["outcome"])) -%}
-{%- else -%}
-{%- set _ = items.append(("warn", "No pass on record")) -%}
-{%- endif -%}
-{%- for u in unread -%}
-{%- set why = "read in part" if u["partial"]
-  else "not read (" ~ (u["error"] or "no result") ~ ")" -%}
-{%- set t = "warn" if u["partial"] else "bad" -%}
-{%- set _ = items.append((t, u["name"] ~ ": " ~ why)) -%}
-{%- endfor -%}
-{{ fkp.status_line(items) }}
+{{ fkp.run_status(last, running, "GitHub read", "Reading now", "Nothing read yet",
+  status_extra) }}
 {% endblock %}

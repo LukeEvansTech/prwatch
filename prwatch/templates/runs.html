@@ -11,7 +11,7 @@
       <tbody>
         {% for r in loop_runs %}
         <tr>
-          <td class="num">{{ (r["started"] or r["finished"]) | local }}</td>
+          <td>{{ fkp.when(r["started"] or r["finished"]) }}</td>
           <td data-label="Outcome">{% if r["outcome"] %}{{ fkp.badge(r["outcome"] | capitalize, OUTCOME_TONES.get(r["outcome"], "bad")) }}{% elif r["finished"] == "" %}{{ fkp.badge("No finish", "warn") }}{% endif %}</td>
           <td class="r num" data-label="Took">{% if r["duration_s"] %}{{ (r["duration_s"] / 60) | round | int }} min{% endif %}</td>
           <td class="r num" data-label="Acted on">{{ r["acted"] or "" }}</td>
@@ -37,7 +37,7 @@
       <tbody>
         {% for r in mine %}
         <tr>
-          <td class="num">{{ r["started"] | local }}</td>
+          <td>{{ fkp.when(r["started"]) }}</td>
           <td data-label="Status">{{ fkp.run_badge(r["status"]) }}</td>
           <td data-label="Why">{{ r["trigger"] }}{% if r["error"] %}: {{ r["error"] }}{% endif %}</td>
         </tr>

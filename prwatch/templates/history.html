@@ -3,10 +3,8 @@
 {% block title %}History{% endblock %}
 {% block main %}
 <h1>History</h1>
-<p class="filter-links">
-  <a href="/history" aria-current="{{ 'true' if not f['action'] else 'false' }}">Everything</a>
-  {% for a in actions %}{{ m.filter_link("/history", request.query_params, a | capitalize, "action", a) }}{% endfor %}
-</p>
+{{ fkp.filter_links("/history", request.query_params, "action", actions,
+  f["action"], "Everything", "n") }}
 {% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
 <section class="panel">
   <header><h2>What the loop did</h2></header>
@@ -17,7 +15,7 @@
       <tbody>
         {% for a in acts %}
         <tr>
-          <td class="num" data-label="When">{{ a["time"] | local }}</td>
+          <td data-label="When">{{ fkp.when(a["time"]) }}</td>
           <td><a href="/pr/{{ a['repo'] }}/{{ a['pr'] }}">{{ a["repo"] }}#{{ a["pr"] }}</a><br /><span class="muted">{{ a["title"] or "" }}</span></td>
           <td data-label="Done">{{ m.action(a["action"]) }}</td>
           <td data-label="Why">{{ a["why"] }}{% if a["deploy"] %}<br /><span class="muted">Deploy: {{ a["deploy"] }}</span>{% endif %}</td>
@@ -28,7 +26,7 @@
       </tbody>
     </table>
   </div>
-  {{ fkp.pager(pg, "/history", request.query_params) }}
+  {{ fkp.pager(pg, "/history", request.query_params, param="n") }}
   {% else %}
   {{ fkp.empty("Nothing on record yet", "Each pass of the loop adds what it did to every pull request it touched.") }}
   {% endif %}

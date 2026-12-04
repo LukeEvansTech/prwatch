@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fieldkit import api, design, metrics, pages, runs, scheduler
@@ -101,6 +101,21 @@ def parse_time(stamp: str) -> dt.datetime | None:
     except ValueError:
         return None
     return then if then.tzinfo else then.replace(tzinfo=dt.timezone.utc)
+
+
+def pass_item(row) -> tuple[str, str]:
+    """The loop's last pass as a (tone, text) item of the status line."""
+    if not row:
+        return "warn", "No pass on record"
+    tone = OUTCOME_TONES.get(row["outcome"], "bad")
+    return tone, f"Last pass {pages.ago(row['finished'])}: {row['outcome']}"
+
+
+def source_item(row) -> tuple[str, str]:
+    """An account the last read could not show in full."""
+    if row["partial"]:
+        return "warn", f"{row['name']}: read in part"
+    return "bad", f"{row['name']}: not read ({row['error'] or 'no result'})"
 
 
 def target(item: dict) -> dict | None:
@@ -214,6 +229,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         CHECK_TONES=CHECK_TONES,
         STATE_TONES=STATE_TONES,
         OUTCOME_TONES=OUTCOME_TONES,
+        WHO=[("hand-written", "Hand-written"), ("loop", "The loop's")],
+        CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
     )
     pages.register(tpl.env, "prwatch", TABS, tz=s.common.timezone)
     design.mount(app)
@@ -240,24 +257,25 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def page(request: Request, name: str, nav: str, **ctx):
         report, _ = latest_report(db)
         last = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+        loop_last = db.one(
+            "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
+        )
+        # What the last read could not show, so a stale page says which part is stale.
+        unread = (
+            db.all(
+                "SELECT name, error, partial FROM run_sources WHERE run_id = ?"
+                " AND (error IS NOT NULL OR count IS NULL OR partial) ORDER BY name",
+                last["id"],
+            )
+            if last
+            else []
+        )
         base = {
             "nav": nav,
             "version": s.common.version,
             "last": last,
-            # What the last read could not show, so a stale page says which part is stale.
-            "unread": (
-                db.all(
-                    "SELECT name, error, partial FROM run_sources WHERE run_id = ?"
-                    " AND (error IS NOT NULL OR count IS NULL OR partial) ORDER BY name",
-                    last["id"],
-                )
-                if last
-                else []
-            ),
             "running": runs.busy(db),
-            "loop_last": db.one(
-                "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
-            ),
+            "status_extra": [pass_item(loop_last)] + [source_item(u) for u in unread],
             "counts": {
                 "needs": len(report.get("needs_you") or []) or None,
                 "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
@@ -305,13 +323,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         )
 
     @app.get("/history", response_class=HTMLResponse)
-    def history(
-        request: Request,
-        repo: str = "",
-        package: str = "",
-        action: str = "",
-        n: int = Query(1, alias="page"),
-    ):
+    def history(request: Request, repo: str = "", package: str = "", action: str = "", n: int = 1):
         where, args = [], []
         for column, value in (("a.repo", repo), ("a.package", package), ("a.action", action)):
             if value:
@@ -333,7 +345,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             pg=pages.pager(n, PAGE, more=len(rows) > PAGE),
             ended=ended if n == 1 and not (repo or package or action) else [],
             f={"repo": repo, "package": package, "action": action},
-            actions=ACTIONS,
+            actions=[(a, a.capitalize()) for a in ACTIONS],
         )
 
     @app.get("/runs", response_class=HTMLResponse)

@@ -1,8 +1,8 @@
 {% import "fieldkit_page.html" as fkp %}
 
-{# A badge with the failing check's name on hover: the shared badge has no title. #}
+{# A pull request's checks, with the failing check's name on hover. #}
 {% macro checks(value, failing="") %}
-{% if value %}<span class="badge {{ CHECK_TONES.get(value, '') }}" {% if failing %}title="{{ failing }}"{% endif %}>{{ CHECK_WORDS.get(value, value) }}</span>{% endif %}
+{%- if value %}{{ fkp.badge(CHECK_WORDS.get(value, value), CHECK_TONES.get(value, ""), failing) }}{% endif -%}
 {% endmacro %}
 
 {% macro state(value) %}{{ fkp.badge(value | capitalize, STATE_TONES.get(value, "")) }}{% endmacro %}
@@ -35,12 +35,6 @@
   {% endif %}
 </form>
 {% endif %}
-{% endmacro %}
-
-{# A filter link keeping the page's other filters: the shared macros have a form only. #}
-{% macro filter_link(path, query, label, key, value) %}
-<a href="{{ fk.href(path, query, **{key: value, 'page': none}) }}"
-  aria-current="{{ 'true' if (query.get(key) or '') == value else 'false' }}">{{ label }}</a>
 {% endmacro %}
 
 {% macro report_body(report, delegated=none) %}
