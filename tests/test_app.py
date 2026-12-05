@@ -484,3 +484,102 @@ def test_a_report_item_names_what_the_button_sends():
     # Fields naming one pull request and a link to another: no button.
     assert web.target({"repo": "acme/other", "pr": 12, "url": link}) is None
     assert web.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
+
+
+BODY = """Survey of the window.
+
+## Pull requests opened
+
+| PR | What |
+| --- | --- |
+| #7 | Something |
+
+---
+
+## 1. Quiet the [resolver](https://example.test/x) logs
+
+[someone abc123](https://github.com/acme/other/commit/abc123) did `this`.
+
+**What it does.** Sets one field.
+
+**What blocks it.** It needs a node change.
+
+## 2. Swap the history app
+
+**What it does.** Replaces one app with another.
+
+---
+
+| Commit | Verdict |
+"""
+
+
+def marked_item(kind, number, state, body=""):
+    return {
+        "kind": kind,
+        "repo": f"{OWNER}/shop",
+        "number": number,
+        "title": f"{kind} {number}",
+        "url": f"https://github.com/{OWNER}/shop/issues/{number}",
+        "state": state,
+        "created": f"2026-01-0{number}T00:00:00Z",
+        "closed": "" if state == "open" else "2026-01-09T00:00:00Z",
+        "body": body,
+    }
+
+
+def test_recommendations_show_decisions_open_pull_requests_and_what_is_done(env, monkeypatch):
+    s, db, state = env
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    s = config.load()
+    found_items = [
+        marked_item("issue", 5, "open", BODY),
+        marked_item("issue", 4, "closed", BODY),
+        marked_item("pr", 3, "open"),
+        marked_item("pr", 2, "merged"),
+    ]
+    asked = []
+
+    def marked(owner, mark, token):
+        asked.append((owner, mark))
+        if state.get("survey_down"):
+            raise TimeoutError("GitHub down")
+        return [dict(i) for i in found_items]
+
+    monkeypatch.setattr(sweep.github, "marked", marked)
+    sweep.run(db, s)
+    assert asked == [(OWNER, "survey")]
+
+    got = web.recommendations(db)
+    assert [d["title"] for d in got["waiting"][0]["decisions"]] == [
+        "Quiet the resolver logs",
+        "Swap the history app",
+    ]
+    assert got["waiting"][0]["decisions"][0]["paras"] == [
+        ("", "someone abc123 did this."),
+        ("What it does", "Sets one field."),
+        ("What blocks it", "It needs a node change."),
+    ]
+    assert got["count"] == 2
+    assert [i["number"] for i in got["open"]] == [3]
+    assert [i["number"] for i in got["done"]] == [4, 2]
+
+    page = TestClient(create_app(s, db)).get("/recommendations").text
+    assert "Quiet the resolver logs" in page and "It needs a node change." in page
+    assert "example.test" not in page  # an issue's links are not carried onto the page
+    assert f'href="/pr/{OWNER}/shop/3"' in page
+
+    # A failed read keeps what was known and is not taken for "nothing left to decide".
+    state["survey_down"] = True
+    run_id = sweep.run(db, s)
+    assert web.recommendations(db)["count"] == 2
+    row = db.one(
+        "SELECT error FROM run_sources WHERE run_id = ? AND name = 'recommendations'", run_id
+    )
+    assert "TimeoutError" in row["error"]
+
+
+def test_without_a_survey_configured_the_page_says_so(env):
+    s, db, _ = env
+    sweep.run(db, s)
+    assert "No survey configured" in TestClient(create_app(s, db)).get("/recommendations").text

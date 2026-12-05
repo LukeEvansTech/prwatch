@@ -1,0 +1,72 @@
+{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}{% import "_macros.html" as m %}
+{% block title %}Recommendations{% endblock %}
+{% block main %}
+{% set sub %}{% if recs["read"] %}What the survey of upstream repositories proposed. Read from GitHub {{ fkp.when(recs["read"], relative=True) }}.{% endif %}{% endset %}
+{{ fkp.page_head("Recommendations", level=1, sub=sub) }}
+{% if not recs["read"] %}
+{{ fkp.empty("Recommendations not read yet" if configured else "No survey configured") }}
+{% else %}
+<section class="panel">
+  {{ fkp.panel_head("Needs your decision", count=recs["count"]) }}
+  {% for i in recs["waiting"] %}
+  {% for d in i["decisions"] %}
+  <div class="item">
+    <div>
+      <b>{{ d["title"] }}</b>
+      {% for label, text in d["paras"] if label | lower == "what it does" %}<p>{{ text }}</p>{% endfor %}
+      {% for label, text in d["paras"] if label | lower == "what blocks it" %}<p><b>What blocks it.</b> {{ text }}</p>{% endfor %}
+      {% call fkp.fold("The survey's reasoning") %}
+      {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label }}.</b> {% endif %}{{ text }}</p>{% endfor %}
+      {% endcall %}
+      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
+      {% if i["url"] | github_url %}<div class="acts wrap"><a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a></div>{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="item">
+    <div>
+      <b>{% if i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}</b>
+      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
+    </div>
+  </div>
+  {% endfor %}
+  {% else %}
+  {{ fkp.empty("Nothing to decide") }}
+  {% endfor %}
+</section>
+<section class="panel">
+  {{ fkp.panel_head("Recommended, waiting to merge", count=recs["open"] | length) }}
+  {% for i in recs["open"] %}
+  <div class="item">
+    <div>
+      <b><a href="/pr/{{ i['repo'] }}/{{ i['number'] }}">{{ i["title"] }}</a></b>
+      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, opened {{ fkp.when(i["created"], relative=True) }}</p>
+    </div>
+  </div>
+  {% else %}
+  {{ fkp.empty("None open") }}
+  {% endfor %}
+</section>
+<section class="panel">
+  {{ fkp.panel_head("Processed") }}
+  {% if recs["done"] %}
+  <table>
+    <thead><tr><th>What</th><th>Outcome</th><th>Raised</th><th>Ended</th></tr></thead>
+    <tbody>
+      {% for i in recs["done"] %}
+      <tr>
+        <td>{% if i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}
+          <small>{{ i["repo"] }}#{{ i["number"] }}</small></td>
+        <td data-label="Outcome">{% if i["kind"] == "issue" %}{{ fkp.badge("Decided") }}{% else %}{{ m.state(i["state"]) }}{% endif %}</td>
+        <td data-label="Raised">{{ fkp.when(i["created"]) }}</td>
+        <td data-label="Ended">{{ fkp.when(i["closed"]) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  {{ fkp.empty("Nothing yet") }}
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

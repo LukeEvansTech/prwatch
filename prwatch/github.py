@@ -54,6 +54,35 @@ def open_prs(owner: str, token: str) -> list[dict]:
     raise ValueError("more open pull requests than one search can list")
 
 
+def marked(owner: str, mark: str, token: str) -> list[dict]:
+    """What a survey left in one account, newest first: issues labelled ``mark`` and pull
+    requests from a branch named ``mark/...``, open or not.
+    shortcut: the newest 50 of each; page when a survey's history needs to go further back."""
+    out: list[dict] = []
+    for kind, q in (("issue", f'is:issue label:"{mark}"'), ("pr", f"is:pr head:{mark}")):
+        got = _get(
+            "search/issues", token, q=f"{q} user:{owner}", per_page=50, sort="created", order="desc"
+        )
+        if got.get("incomplete_results"):
+            raise ValueError("GitHub returned an incomplete search")
+        for i in got["items"]:
+            merged = bool((i.get("pull_request") or {}).get("merged_at"))
+            out.append(
+                {
+                    "kind": kind,
+                    "repo": i["repository_url"].split("/repos/", 1)[1],
+                    "number": int(i["number"]),
+                    "title": i["title"],
+                    "url": i["html_url"],
+                    "state": "merged" if merged else i["state"],
+                    "created": i["created_at"],
+                    "closed": i.get("closed_at") or "",
+                    "body": (i.get("body") or "") if kind == "issue" else "",
+                }
+            )
+    return out
+
+
 def pull(repo: str, number: int, token: str) -> dict:
     """One pull request: its head, whether it merges cleanly, and how it ended if it has."""
     p = _get(f"repos/{repo}/pulls/{number}", token)
