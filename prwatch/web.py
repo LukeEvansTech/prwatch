@@ -499,7 +499,8 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         db=db,
         next_run=lambda: scheduler.next_time(s.schedule, s.common.timezone),
         delivered=sweep.DELIVERED,
-        items=("pull request", "pull requests"),
+        # The count is every record the read took in: pull requests, the loop's runs, lessons.
+        items=("record", "records"),
     )
 
     @app.get("/api/v1/needs")

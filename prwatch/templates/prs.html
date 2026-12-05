@@ -2,13 +2,12 @@
 {% import "fieldkit_page.html" as fkp %}
 {% block title %}Pull requests{% endblock %}
 {% block main %}
-<h1>Pull requests</h1>
+{{ fkp.page_head("Pull requests", prs | length, "open pull request", total=total) }}
 {% set q = request.query_params %}
 {{ fkp.filter_links("/prs", q, "owner", owners, q.get("owner", ""), "All accounts") }}
 {{ fkp.filter_links("/prs", q, "who", WHO, q.get("who", ""), "Anyone's") }}
 {{ fkp.filter_links("/prs", q, "checks", CHECKS, q.get("checks", ""), "Any checks") }}
 <section class="panel">
-  <header><h2><span class="num">{{ prs | length }}</span> of <span class="num">{{ total }}</span> open</h2></header>
   {% if prs %}
   <div class="scroll">
     <table>

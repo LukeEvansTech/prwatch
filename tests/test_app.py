@@ -432,7 +432,9 @@ def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
     assert home.count("Delegated") == 2 and home.count("Delegate again") == 2
     assert "to the loop</button>" not in home
     assert "Delegated" in client.get(f"/pr/{OWNER}/shop/2").text
-    assert f"Delegate {OWNER}/shop#1 to the loop" in client.get(f"/pr/{OWNER}/shop/1").text
+    shop = client.get(f"/pr/{OWNER}/shop/1").text
+    # The pull request is named to a screen reader; the visible label stays short.
+    assert f'aria-label="Delegate {OWNER}/shop#1 to the loop">Delegate to the loop<' in shop
     # One not acted on in a week has to be made again.
     with db.tx() as c:
         c.execute("UPDATE delegations SET time = '2020-01-01T00:00:00+00:00'")

@@ -16,7 +16,7 @@
 <p class="muted">The loop acted on this pull request, but it has not been read from GitHub.</p>
 {% endif %}
 <section class="panel">
-  <header><h2>What the loop did</h2></header>
+  {{ fkp.panel_head("What the loop did") }}
   {% for a in acts %}
   <div class="item">
     <div>
