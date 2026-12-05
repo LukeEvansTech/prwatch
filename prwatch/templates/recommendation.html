@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}{% import "_macros.html" as m %}
+{% block title %}{{ d["title"] }}{% endblock %}
+{% block main %}
+{{ fkp.page_head(d["title"], level=1, sub=i["repo"] ~ "#" ~ i["number"] ~ (", decision " ~ d["n"] if d["n"] else "")) }}
+<p class="row">
+  {{ fkp.badge("Needs your decision", "warn") }}
+  <span class="muted">raised {{ fkp.when(i["created"], relative=True) }} by the survey</span>
+</p>
+<section class="panel pad">
+  {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label }}.</b> {% endif %}{{ text }}</p>{% endfor %}
+</section>
+{{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": key}, delegated, back) }}
+<div class="acts wrap">
+  {% if i["url"] | github_url %}<a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a>{% endif %}
+  <a class="btn" href="/recommendations">All recommendations</a>
+</div>
+{% endblock %}
