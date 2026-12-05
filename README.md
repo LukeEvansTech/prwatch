@@ -27,6 +27,10 @@ from a signed-in page.
 - **Runs**: every pass of the sweep with its outcome, and this app's own reads.
 - **Newsletters**: each day's report as a page.
 - **Lessons**: the sweep's lessons file, and the packages that needed more than a merge.
+- **Recommendations**: what a scheduled survey proposed. The decisions it left for a person
+  (the numbered sections of its open issues), the pull requests it opened that are still
+  waiting, and how the earlier ones ended. Set `PRWATCH_RECOMMEND` to the survey's issue label,
+  which is also the first part of its branch names (`<label>/...`).
 
 ## Where the data comes from
 

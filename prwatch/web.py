@@ -70,6 +70,7 @@ TABS = [
     ("runs", "Runs", "/runs"),
     ("news", "Newsletters", "/newsletters"),
     ("lessons", "Lessons", "/lessons"),
+    ("recs", "Recommendations", "/recommendations"),
 ]
 
 
@@ -155,6 +156,48 @@ def lesson_blocks(text: str) -> list[tuple[str, str]]:
         elif line:
             out.append(("p", line))
     return out
+
+
+def _plain(text: str) -> str:
+    """Markdown from an issue as plain words: link text without its address, no emphasis."""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text)).strip()
+
+
+def decisions(body: str) -> list[dict]:
+    """The numbered sections of a survey's issue ("## 1. Title"), one per decision: the title
+    and its paragraphs as (label, text), the label being a paragraph's bold opening words."""
+    parts = re.split(r"^## +\d+\. +(.+)$", body, flags=re.M)
+    out = []
+    for title, text in zip(parts[1::2], parts[2::2]):
+        text = re.split(r"^(?:## |---\s*$)", text, maxsplit=1, flags=re.M)[
+            0
+        ]  # what follows the list
+        paras = []
+        for para in re.split(r"\n\s*\n", text):
+            m = re.match(r"\s*\*\*([^*]+?)\.?\*\*\s*(.*)", para, flags=re.S)
+            label, rest = (m.group(1), m.group(2)) if m else ("", para)
+            if _plain(rest):
+                paras.append((_plain(label), _plain(rest)))
+        out.append({"title": _plain(title), "paras": paras})
+    return out
+
+
+def recommendations(db: DB) -> dict:
+    """What the survey left: decisions still open, pull requests waiting, and what is done."""
+    got = db.get("recommendations", {})
+    items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
+    waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
+    for i in waiting:
+        i["decisions"] = decisions(i["body"])
+    return {
+        "read": got.get("read", ""),
+        "waiting": waiting,
+        # An issue whose sections could not be told apart still counts as one decision.
+        "count": sum(len(i["decisions"]) or 1 for i in waiting),
+        "open": [i for i in items if i["kind"] == "pr" and i["state"] == "open"],
+        "done": [i for i in items if i["state"] != "open"][:PAGE],
+    }
 
 
 def latest_report(db: DB) -> tuple[dict, str]:
@@ -279,6 +322,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "counts": {
                 "needs": len(report.get("needs_you") or []) or None,
                 "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
+                "recs": recommendations(db)["count"] or None,
             },
             "delegated": delegated(),
         }
@@ -381,6 +425,16 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             read=got.get("read", ""),
             biting=biting(db),
             configured=bool(s.lessons_repo),
+        )
+
+    @app.get("/recommendations", response_class=HTMLResponse)
+    def recs(request: Request):
+        return page(
+            request,
+            "recommendations.html",
+            "recs",
+            recs=recommendations(db),
+            configured=bool(s.recommend),
         )
 
     @app.post("/sweep")

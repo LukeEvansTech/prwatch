@@ -248,6 +248,17 @@ def read_lessons(db: DB, s: Settings) -> tuple[int, bool]:
     return 1, False
 
 
+def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
+    """Every account or none: one that failed would read as "nothing left to decide"."""
+    items: list[dict] = []
+    for owner in s.owners:
+        if not s.token(owner):
+            raise ValueError(f"no token for {owner}")
+        items += github.marked(owner, s.recommend, s.token(owner))
+    db.put("recommendations", {"items": items, "read": runs.now()})
+    return len(items), False
+
+
 def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
     """Run one sweep; returns its run id, or 0 when another sweep is still going."""
     with runs.only(db) as mine:  # sweeps never overlap, across processes too
@@ -262,6 +273,8 @@ def _run(db: DB, s: Settings, trigger: str) -> int:
     jobs.append(("loop records", lambda: read_logs(db, s)))
     if s.lessons_repo:
         jobs.append(("lessons", lambda: read_lessons(db, s)))
+    if s.recommend:
+        jobs.append(("recommendations", lambda: read_recommendations(db, s)))
     try:
         for name, job in jobs:
             began = time.monotonic()

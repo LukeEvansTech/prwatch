@@ -25,6 +25,7 @@ class Settings:
     loop: str = "prwatch"
     lessons_repo: str = ""
     lessons_path: str = ""
+    recommend: str = ""  # a survey's issue label and branch prefix; empty: nothing to show
     allowed_hosts: str = ""  # comma separated; with the public URL's host, the only names served
 
     def token(self, owner: str) -> str:
@@ -53,6 +54,7 @@ def load() -> Settings:
         loop=env_str("PRWATCH_LOOP", "prwatch"),
         lessons_repo=lessons,
         lessons_path=env_str("PRWATCH_LESSONS_PATH", "loops/prwatch/LESSONS.md"),
+        recommend=env_str("PRWATCH_RECOMMEND"),
         allowed_hosts=env_str("PRWATCH_ALLOWED_HOSTS"),
     )
     net.set_agent(f"prwatch/{s.common.version} (+https://github.com/LukeEvansTech/prwatch)")

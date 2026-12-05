@@ -25,6 +25,8 @@ what it shows and how to run it; this file holds what the code does not say.
 - **A sweep that read no account is not a success.** `/metrics` counts a run only when at least
   one account's pull requests were read. An account with none open is a good read.
 - **One token per account, named for it.** Never fall back to another account's token.
+- **An issue's text is data too.** The Recommendations page shows a survey's issue as plain
+  words: escaped, with no link taken from its body.
 - **Text from the sweep's records is data.** It was written by an agent that read pull requests:
   it is always escaped, and only a `https://github.com/` link is rendered as a link.
 - **Never show or log a credential.** Store only fieldkit's request error text, which carries
