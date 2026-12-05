@@ -266,7 +266,7 @@ def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
 
 
 def start(db: DB, s: Settings, trigger: str = "manual") -> bool | str:
-    """A sweep in the background, for Read now: True once it holds the lock, False when another
+    """A sweep in the background, for Run now: True once it holds the lock, False when another
     sweep does. The lock decides, so two presses start one sweep."""
     return runs.begin(db, lambda t: run(db, s, t) > 0, trigger)
 

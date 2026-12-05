@@ -646,3 +646,11 @@ def test_start_is_false_while_another_sweep_holds_the_lock(env):
     with runs.only(db):
         assert sweep.start(db, s) is False
     assert db.one("SELECT COUNT(*) n FROM runs")["n"] == 0
+
+
+def test_the_runs_status_line_shows_the_loops_last_pass_as_other_pages_do(env):
+    s, db, _ = env
+    client = TestClient(create_app(s, db))
+    assert "No pass on record" in client.get("/runs").text
+    assert "No pass on record" in client.get("/").text
+    assert ">Run now</button>" in client.get("/").text and "Read now" not in client.get("/").text

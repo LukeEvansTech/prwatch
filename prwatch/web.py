@@ -1,5 +1,5 @@
 """Pages. Sign-in is the cluster's job: the route sits behind the gateway sign-in. Every page
-is a read of the app's own database. The writes are "Read now", which starts a sweep, and
+is a read of the app's own database. The writes are "Run now", which starts a sweep, and
 "Delegate", which records that an item is the loop's to finish. The loop reads those from
 /delegations, the one path the cluster serves without the sign-in: an entry there can only
 have come from a signed-in page. The list does not say who pressed the button."""
@@ -308,11 +308,13 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "recs": recommendations(db)["count"] or None,
         }
 
+    def last_pass() -> tuple[str, str]:
+        return pass_item(
+            db.one("SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1")
+        )
+
     def page(request: Request, name: str, nav: str, **ctx):
         last = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
-        loop_last = db.one(
-            "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
-        )
         # What the last read could not show, so a stale page says which part is stale.
         unread = (
             db.all(
@@ -328,7 +330,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "version": s.common.version,
             "last": last,
             "running": runs.busy(db),
-            "status_extra": [pass_item(loop_last)] + [source_item(u) for u in unread],
+            "status_extra": [last_pass()] + [source_item(u) for u in unread],
             "counts": counts(),
             "delegated": delegated(),
         }
@@ -415,6 +417,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         tz=s.common.timezone,
         template="runs.html",
         context=runs_context,
+        status=lambda _request: [last_pass()],
     )
     pages.run_now(app, start=lambda trigger: sweep.start(db, s, trigger))
 
