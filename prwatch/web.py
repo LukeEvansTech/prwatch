@@ -1,5 +1,5 @@
 """Pages. Sign-in is the cluster's job: the route sits behind the gateway sign-in. Every page
-is a read of the app's own database. The writes are "Read now", which starts a sweep, and
+is a read of the app's own database. The writes are "Run now", which starts a sweep, and
 "Delegate", which records that an item is the loop's to finish. The loop reads those from
 /delegations, the one path the cluster serves without the sign-in: an entry there can only
 have come from a signed-in page. The list does not say who pressed the button."""
@@ -72,6 +72,8 @@ TABS = [
     ("lessons", "Lessons", "/lessons"),
     ("recs", "Recommendations", "/recommendations"),
 ]
+# What a read counts: every record it took in (pull requests, the loop's runs, lessons).
+ITEMS = ("record", "records")
 
 
 def action_word(action: str) -> str:
@@ -298,12 +300,21 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     app.state.delegated = delegated
 
-    def page(request: Request, name: str, nav: str, **ctx):
+    def counts() -> dict:
         report, _ = latest_report(db)
-        last = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
-        loop_last = db.one(
-            "SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1"
+        return {
+            "needs": len(report.get("needs_you") or []) or None,
+            "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
+            "recs": recommendations(db)["count"] or None,
+        }
+
+    def last_pass() -> tuple[str, str]:
+        return pass_item(
+            db.one("SELECT * FROM loop_runs WHERE finished != '' ORDER BY finished DESC LIMIT 1")
         )
+
+    def page(request: Request, name: str, nav: str, **ctx):
+        last = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         # What the last read could not show, so a stale page says which part is stale.
         unread = (
             db.all(
@@ -319,12 +330,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "version": s.common.version,
             "last": last,
             "running": runs.busy(db),
-            "status_extra": [pass_item(loop_last)] + [source_item(u) for u in unread],
-            "counts": {
-                "needs": len(report.get("needs_you") or []) or None,
-                "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
-                "recs": recommendations(db)["count"] or None,
-            },
+            "status_extra": [last_pass()] + [source_item(u) for u in unread],
+            "counts": counts(),
             "delegated": delegated(),
         }
         return tpl.TemplateResponse(request, name, {**base, **ctx})
@@ -393,14 +400,26 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             actions=[(a, a.capitalize()) for a in ACTIONS],
         )
 
-    @app.get("/runs", response_class=HTMLResponse)
-    def loop_runs(request: Request):
+    def runs_context(_request: Request) -> dict:
+        """The Runs page's own panel: the loop's passes, before the app's own reads."""
         rows = db.all(
             "SELECT r.*, (SELECT COUNT(*) FROM actions a WHERE a.pass_id = r.run) AS acted"
             " FROM loop_runs r ORDER BY COALESCE(NULLIF(r.started, ''), r.finished) DESC LIMIT 200"
         )
-        mine = db.all("SELECT * FROM runs ORDER BY id DESC LIMIT 20")
-        return page(request, "runs.html", "runs", loop_runs=rows, mine=mine)
+        return {"nav": "runs", "version": s.common.version, "counts": counts(), "loop_runs": rows}
+
+    pages.runs_page(
+        app,
+        tpl,
+        db=db,
+        items=ITEMS,
+        schedule=s.schedule,
+        tz=s.common.timezone,
+        template="runs.html",
+        context=runs_context,
+        status=lambda _request: [last_pass()],
+    )
+    pages.run_now(app, start=lambda trigger: sweep.start(db, s, trigger))
 
     @app.get("/newsletters", response_class=HTMLResponse)
     def newsletters(request: Request):
@@ -465,11 +484,6 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         raise pages.not_found(
             "Recommendation not found", "Open Recommendations", "/recommendations"
         )
-
-    @app.post("/sweep")
-    def sweep_now():
-        threading.Thread(target=sweep.run, args=(db, s, "manual"), daemon=True).start()
-        return RedirectResponse("/", status_code=303)
 
     @app.post("/delegate")
     async def delegate(request: Request):
@@ -582,8 +596,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         db=db,
         next_run=lambda: scheduler.next_time(s.schedule, s.common.timezone),
         delivered=sweep.DELIVERED,
-        # The count is every record the read took in: pull requests, the loop's runs, lessons.
-        items=("record", "records"),
+        items=ITEMS,
     )
 
     @app.get("/api/v1/needs")

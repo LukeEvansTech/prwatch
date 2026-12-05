@@ -18,10 +18,10 @@ CROSS = [
     {"sec-fetch-site": "cross-site"},
     {"origin": "null"},
 ]
-# One of each kind of write: the Delegate form and the "Read now" button.
+# One of each kind of write: the Delegate form and the "Run now" button.
 WRITES = [
     ("/delegate", {"data": {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}}),
-    ("/sweep", {}),
+    ("/runs/now", {}),
 ]
 
 
