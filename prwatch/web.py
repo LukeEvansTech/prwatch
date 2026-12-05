@@ -11,12 +11,12 @@ import json
 import re
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from fieldkit import api, design, metrics, pages, runs, scheduler
+from fieldkit import api, design, guard, metrics, pages, runs, scheduler
 from fieldkit.db import DB
 
 from . import sweep
@@ -204,20 +204,21 @@ def biting(db: DB) -> list:
     )
 
 
-def same_origin(request: Request) -> None:
-    """Refuse a write another site's page started."""
-    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-        raise HTTPException(403)
-    origin = request.headers.get("origin")
-    if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
-        raise HTTPException(403)
-
-
 def create_app(  # pylint: disable=too-many-locals,too-many-statements
     s: Settings, opened: DB | None = None, start_scheduler: bool = False
 ) -> FastAPI:
     db = opened or open_db(s.common.db_path)
-    app = FastAPI(title="prwatch", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="prwatch",
+        docs_url=None,
+        redoc_url=None,
+        # No login here, so no CSRF cookie: a write another site made the browser send is refused.
+        dependencies=[Depends(guard.same_origin)],
+    )
+    # /delegations is not an open path: the loop reaches it under the public name.
+    hosts = guard.allowed_hosts(s.allowed_hosts, s.common.public_url)
+    guard.warn_if_open(hosts, setting="PRWATCH_ALLOWED_HOSTS")
+    app.add_middleware(guard.HostGuard, hosts=hosts)
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(
         github_url=github_url, whose=whose, action_word=action_word, target=target
@@ -383,14 +384,12 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         )
 
     @app.post("/sweep")
-    def sweep_now(request: Request):
-        same_origin(request)
+    def sweep_now():
         threading.Thread(target=sweep.run, args=(db, s, "manual"), daemon=True).start()
         return RedirectResponse("/", status_code=303)
 
     @app.post("/delegate")
     async def delegate(request: Request):
-        same_origin(request)
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
         repo, key, back = form.get("repo", ""), form.get("key", ""), form.get("back", "/")
         number = form.get("pr", "0")
