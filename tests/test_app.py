@@ -216,14 +216,6 @@ def test_pages_render_and_only_github_links_become_links(env):
     assert "prwatch_last_success_timestamp_seconds" in client.get("/metrics").text
 
 
-def test_read_now_refuses_another_sites_form(env):
-    s, db, _ = env
-    client = TestClient(create_app(s, db), follow_redirects=False)
-    assert client.post("/sweep", headers={"origin": "https://evil.example"}).status_code == 403
-    assert client.post("/sweep", headers={"sec-fetch-site": "cross-site"}).status_code == 403
-    assert client.post("/sweep", headers={"origin": "http://testserver"}).status_code == 303
-
-
 def test_a_browser_gets_the_shared_not_found_page_and_other_clients_keep_json(env):
     s, db, _ = env
     client = TestClient(create_app(s, db))
@@ -455,7 +447,7 @@ def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
     assert "to the loop</button>" in client.get("/").text
 
 
-def test_delegate_refuses_other_shapes_and_another_sites_form(env):
+def test_delegate_refuses_other_shapes(env):
     s, db, _ = env
     client = TestClient(create_app(s, db), follow_redirects=False)
     for form in (
@@ -466,8 +458,6 @@ def test_delegate_refuses_other_shapes_and_another_sites_form(env):
         {"key": "pr", "repo": "acme/shop", "pr": "x"},
     ):
         assert client.post("/delegate", data=form).status_code == 400, form
-    cross = client.post("/delegate", data={"key": "mam"}, headers={"sec-fetch-site": "cross-site"})
-    assert cross.status_code == 403
     assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 0
 
 

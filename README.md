@@ -78,4 +78,9 @@ python -m prwatch serve
 ```
 
 Sign-in is not part of the app: it is meant to sit behind a gateway that signs people in.
+The pages answer only to the host of `PRWATCH_PUBLIC_URL`, the names in `PRWATCH_ALLOWED_HOSTS`
+(comma-separated) and localhost; with neither set any host is answered and a warning is logged.
+`/health` and `/metrics` answer under any host; `/delegations` answers under those names only, so
+the sweep reads it by the public name. A write a browser says came from another site is refused;
+a request with no browser headers (a script) is not.
 Built on [fieldkit](https://github.com/LukeEvansTech/fieldkit).
