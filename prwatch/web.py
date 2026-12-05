@@ -439,6 +439,33 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             delegated=delegated(),
         )
 
+    @app.get("/recommendations/{owner}/{name}/{number}/{n}", response_class=HTMLResponse)
+    def rec(request: Request, owner: str, name: str, number: int, n: int):
+        """One decision on a page of its own: section n of an open issue, 0 being an issue
+        with no numbered sections, shown whole."""
+        repo = f"{owner}/{name}"
+        for i in recommendations(db)["waiting"]:
+            if i["repo"].lower() != repo.lower() or i["number"] != number:
+                continue
+            found = [d for d in i["decisions"] if d["n"] == n]
+            if not found and n == 0 and not i["decisions"]:
+                paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
+                found = [{"n": 0, "title": i["title"], "paras": paras}]
+            if found:
+                return page(
+                    request,
+                    "recommendation.html",
+                    "recs",
+                    i=i,
+                    d=found[0],
+                    key=f"rec-{n}" if n else "rec",
+                    back=f"/recommendations/{i['repo']}/{number}/{n}",
+                    delegated=delegated(),
+                )
+        raise pages.not_found(
+            "Recommendation not found", "Open Recommendations", "/recommendations"
+        )
+
     @app.post("/sweep")
     def sweep_now():
         threading.Thread(target=sweep.run, args=(db, s, "manual"), daemon=True).start()

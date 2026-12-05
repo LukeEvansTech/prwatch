@@ -579,6 +579,17 @@ def test_recommendations_show_decisions_open_pull_requests_and_what_is_done(env,
     assert [(d["pr"], d["key"]) for d in client.get("/delegations").json()] == [(5, "rec-2")]
     assert client.get("/recommendations").text.count("Delegated") == 1
 
+    # A decision opens on a page of its own, with everything the survey wrote and the button.
+    assert f'href="/recommendations/{OWNER}/shop/5/1"' in page
+    one = client.get(f"/recommendations/{OWNER}/shop/5/1").text
+    assert "Quiet the resolver logs" in one and "someone abc123 did this." in one
+    assert "It needs a node change." in one and "Swap the history app" not in one
+    assert 'name="key" value="rec-1"' in one and "example.test" not in one
+    assert f'value="/recommendations/{OWNER}/shop/5/1"' in one
+    assert "Delegated" in client.get(f"/recommendations/{OWNER}/shop/5/2").text
+    for gone in ("5/3", "5/0", "4/1", "9/1"):  # no such section, a closed issue, no issue
+        assert client.get(f"/recommendations/{OWNER}/shop/{gone}").status_code == 404
+
     # A failed read keeps what was known and is not taken for "nothing left to decide".
     state["survey_down"] = True
     run_id = sweep.run(db, s)
