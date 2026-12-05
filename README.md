@@ -31,6 +31,8 @@ from a signed-in page.
   (the numbered sections of its open issues), the pull requests it opened that are still
   waiting, and how the earlier ones ended. Set `PRWATCH_RECOMMEND` to the survey's issue label,
   which is also the first part of its branch names (`<label>/...`).
+  Each decision has the Delegate button: the sweep is handed the issue's number and the key
+  `rec-<section>`, and takes that section on at its next pass.
 
 ## Where the data comes from
 

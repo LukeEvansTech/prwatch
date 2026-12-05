@@ -569,6 +569,16 @@ def test_recommendations_show_decisions_open_pull_requests_and_what_is_done(env,
     assert "example.test" not in page  # an issue's links are not carried onto the page
     assert f'href="/pr/{OWNER}/shop/3"' in page
 
+    # Each decision can be handed to the loop by its section number, and shows that it was.
+    assert [d["n"] for d in got["waiting"][0]["decisions"]] == [1, 2]
+    client = TestClient(create_app(s, db))
+    assert 'name="key" value="rec-2"' in page and "Delegated" not in page
+    form = {"repo": f"{OWNER}/shop", "pr": "5", "key": "rec-2", "back": "/recommendations"}
+    sent = client.post("/delegate", data=form, follow_redirects=False)
+    assert sent.headers["location"] == "/recommendations"
+    assert [(d["pr"], d["key"]) for d in client.get("/delegations").json()] == [(5, "rec-2")]
+    assert client.get("/recommendations").text.count("Delegated") == 1
+
     # A failed read keeps what was known and is not taken for "nothing left to decide".
     state["survey_down"] = True
     run_id = sweep.run(db, s)
