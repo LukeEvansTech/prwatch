@@ -2,7 +2,7 @@
 {% import "fieldkit_page.html" as fkp %}
 {% block title %}History{% endblock %}
 {% block main %}
-<h1>History</h1>
+{{ fkp.page_head("History", level=1) }}
 {{ fkp.filter_links("/history", request.query_params, "action", actions,
   f["action"], "Everything", "n") }}
 {% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}

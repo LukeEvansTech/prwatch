@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% import "_macros.html" as m %}
 {% import "fieldkit_page.html" as fkp %}
-{% block title %}{% set v = report.get("date") or when %}{{ fk.day(v) if fk.date(v) else v }}{% endblock %}
+{% block title %}{{ fk.day(report.get("date") or when, as_written=true) }}{% endblock %}
 {% block main %}
 {% set v = report.get("date") or when %}
-<h1>{{ fkp.day(v, as_written=true) }}</h1>
+{{ fkp.page_head(fkp.day(v, as_written=true), level=1) }}
 {{ m.report_body(report) }}
 <section class="panel">
   {{ fkp.panel_head("Hand-written pull requests") }}
