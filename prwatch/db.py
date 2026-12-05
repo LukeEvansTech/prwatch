@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS actions (
 );
 CREATE INDEX IF NOT EXISTS actions_pr ON actions (repo, pr);
 CREATE INDEX IF NOT EXISTS actions_package ON actions (package);
--- Items handed to the loop with the Delegate button. key is the need's key, or "pr".
+-- Items handed to the loop with the Delegate button. key is the need's key, "pr", or for a
+-- survey's issue "rec-<section>" ("rec" for the whole issue), pr then being the issue.
 CREATE TABLE IF NOT EXISTS delegations (
     repo TEXT NOT NULL COLLATE NOCASE,
     pr INTEGER NOT NULL,

@@ -20,6 +20,7 @@
       {% endcall %}
       <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
       {% if i["url"] | github_url %}<div class="acts wrap"><a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a></div>{% endif %}
+      {{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": "rec-" ~ d["n"]}, delegated, "/recommendations") }}
     </div>
   </div>
   {% else %}
@@ -27,6 +28,7 @@
     <div>
       <b>{% if i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}</b>
       <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
+      {{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": "rec"}, delegated, "/recommendations") }}
     </div>
   </div>
   {% endfor %}

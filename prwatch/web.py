@@ -165,11 +165,12 @@ def _plain(text: str) -> str:
 
 
 def decisions(body: str) -> list[dict]:
-    """The numbered sections of a survey's issue ("## 1. Title"), one per decision: the title
-    and its paragraphs as (label, text), the label being a paragraph's bold opening words."""
-    parts = re.split(r"^## +\d+\. +(.+)$", body, flags=re.M)
+    """The numbered sections of a survey's issue ("## 1. Title"), one per decision: its number,
+    the title and its paragraphs as (label, text), the label being a paragraph's bold opening
+    words."""
+    parts = re.split(r"^## +(\d{1,3})\. +(.+)$", body, flags=re.M)
     out = []
-    for title, text in zip(parts[1::2], parts[2::2]):
+    for n, title, text in zip(parts[1::3], parts[2::3], parts[3::3]):
         text = re.split(r"^(?:## |---\s*$)", text, maxsplit=1, flags=re.M)[
             0
         ]  # what follows the list
@@ -179,7 +180,7 @@ def decisions(body: str) -> list[dict]:
             label, rest = (m.group(1), m.group(2)) if m else ("", para)
             if _plain(rest):
                 paras.append((_plain(label), _plain(rest)))
-        out.append({"title": _plain(title), "paras": paras})
+        out.append({"n": int(n), "title": _plain(title), "paras": paras})
     return out
 
 
@@ -435,6 +436,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "recs",
             recs=recommendations(db),
             configured=bool(s.recommend),
+            delegated=delegated(),
         )
 
     @app.post("/sweep")
