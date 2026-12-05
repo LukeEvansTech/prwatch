@@ -317,7 +317,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             number,
         )
         if not row and not acts:
-            raise HTTPException(404)
+            raise pages.not_found("Pull request not found", "Open Pull requests", "/prs")
         return page(
             request, "pr.html", "history", pr=row, acts=acts, repo=f"{owner}/{name}", number=number
         )
@@ -365,7 +365,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def newsletter(request: Request, pass_id: str):
         row = db.one("SELECT time, report FROM passes WHERE id = ?", pass_id)
         if not row:
-            raise HTTPException(404)
+            raise pages.not_found("Newsletter not found", "Open Newsletters", "/newsletters")
         return page(
             request, "newsletter.html", "news", report=json.loads(row["report"]), when=row["time"]
         )

@@ -13,7 +13,7 @@
         <tr>
           <td>{{ fkp.when(r["started"] or r["finished"]) }}</td>
           <td data-label="Outcome">{% if r["outcome"] %}{{ fkp.run_badge(r["outcome"], tone=OUTCOME_TONES.get(r["outcome"], "bad")) }}{% elif r["finished"] == "" %}{{ fkp.badge("No finish", "warn") }}{% endif %}</td>
-          <td class="r num" data-label="Took">{% if r["duration_s"] %}{{ r["duration_s"] | duration }}{% endif %}</td>
+          <td class="r num" data-label="Took">{% if r["duration_s"] %}{{ r["duration_s"] | duration(seconds=true) }}{% endif %}</td>
           <td class="r num" data-label="Acted on">{{ r["acted"] or "" }}</td>
           <td data-label="Summary">
             {{ r["summary"] }}

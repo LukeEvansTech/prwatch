@@ -229,6 +229,19 @@ def test_a_browser_gets_the_shared_not_found_page_and_other_clients_keep_json(en
     assert api.status_code == 404 and "error" in api.json()
 
 
+def test_a_missing_item_names_its_own_way_back(env):
+    s, db, _ = env
+    client = TestClient(create_app(s, db))
+    browser = {"accept": "text/html,application/xhtml+xml"}
+    for path, said, label, back in (
+        (f"/pr/{OWNER}/shop/99", "Pull request not found.", "Open Pull requests", "/prs"),
+        ("/newsletters/none", "Newsletter not found.", "Open Newsletters", "/newsletters"),
+    ):
+        got = client.get(path, headers=browser)
+        assert got.status_code == 404, path
+        assert said in got.text and label in got.text and f'href="{back}"' in got.text, path
+
+
 def test_small_helpers():
     # The log store writes nine digits of a second: the shared filter must read them.
     assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")
