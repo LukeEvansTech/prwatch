@@ -2,9 +2,8 @@
 {% import "fieldkit_page.html" as fkp %}
 {% block title %}{{ repo }}#{{ number }}{% endblock %}
 {% block main %}
-<h1>{{ repo }}#{{ number }}</h1>
+{{ fkp.page_head(repo ~ "#" ~ number, level=1, sub=pr["title"] if pr else "") }}
 {% if pr %}
-<p>{{ pr["title"] }}</p>
 <p class="row">
   {{ m.state(pr["state"]) }} {{ m.checks(pr["checks"], pr["failing"]) }}
   <span class="muted">{{ pr | whose }}, by {{ pr["author"] }}, opened {{ fkp.when(pr["created"], relative=True) }}{% if pr["merged_by"] %}, merged by {{ pr["merged_by"] }}{% endif %}</span>

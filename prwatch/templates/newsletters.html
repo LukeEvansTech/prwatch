@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Newsletters{% endblock %}
 {% block main %}
-<h1>Newsletters</h1>
+{{ fkp.page_head("Newsletters", level=1) }}
 <section class="panel">
   {% for d in days %}
   <div class="item">

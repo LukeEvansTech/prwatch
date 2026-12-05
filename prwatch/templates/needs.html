@@ -2,9 +2,9 @@
 {% import "fieldkit_page.html" as fkp %}
 {% block title %}Needs you{% endblock %}
 {% block main %}
-<h1>Needs you</h1>
+{% set sub %}{% if report %}As the loop left it {{ fkp.when(when, relative=True) }}.{% endif %}{% endset %}
+{{ fkp.page_head("Needs you", level=1, sub=sub) }}
 {% if report %}
-<p class="muted">As the loop left it {{ fkp.when(when, relative=True) }}.</p>
 {{ m.report_body(report, delegated) }}
 {% else %}
 {{ fkp.empty("No pass has published yet", "The loop publishes what it did at the end of each pass; the first one appears here.") }}

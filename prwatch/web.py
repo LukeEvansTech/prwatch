@@ -436,6 +436,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     )
 
     phone(app, db, s)
+    pages.errors(app, tpl, version=s.common.version)
 
     if start_scheduler:
         scheduler.start(s.schedule, s.common.timezone, lambda: sweep.run(db, s), "sweep")

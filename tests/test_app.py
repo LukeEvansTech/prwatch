@@ -224,6 +224,19 @@ def test_read_now_refuses_another_sites_form(env):
     assert client.post("/sweep", headers={"origin": "http://testserver"}).status_code == 303
 
 
+def test_a_browser_gets_the_shared_not_found_page_and_other_clients_keep_json(env):
+    s, db, _ = env
+    client = TestClient(create_app(s, db))
+    browser = {"accept": "text/html,application/xhtml+xml"}
+    for path in ("/nowhere", f"/pr/{OWNER}/shop/99", "/newsletters/none"):
+        got = client.get(path, headers=browser)
+        assert got.status_code == 404 and "Page not found" in got.text, path
+    assert client.get("/nowhere").json() == {"detail": "Not Found"}
+    assert client.get("/delegations").json() == []
+    api = client.get("/api/v1/nowhere", headers=browser)
+    assert api.status_code == 404 and "error" in api.json()
+
+
 def test_small_helpers():
     # The log store writes nine digits of a second: the shared filter must read them.
     assert ago("2020-01-01T06:40:00.123456789Z").endswith("days ago")

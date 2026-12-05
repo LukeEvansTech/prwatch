@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Lessons{% endblock %}
 {% block main %}
-<h1>Lessons</h1>
+{% set sub %}{% if blocks %}What the loop has learned, as it reads it at the start of every pass. Read from GitHub {{ fkp.when(read, relative=True) }}.{% endif %}{% endset %}
+{{ fkp.page_head("Lessons", level=1, sub=sub) }}
 {% if blocks %}
-<p class="muted">What the loop has learned, as it reads it at the start of every pass. Read from GitHub {{ fkp.when(read, relative=True) }}.</p>
 <section class="panel">
   {% for kind, text in blocks %}
   {% if kind == "h1" %}{% elif kind == "h2" %}{{ fkp.panel_head(text) }}

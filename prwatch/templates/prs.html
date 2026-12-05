@@ -2,7 +2,7 @@
 {% import "fieldkit_page.html" as fkp %}
 {% block title %}Pull requests{% endblock %}
 {% block main %}
-{{ fkp.page_head("Pull requests", prs | length, "open pull request", total=total) }}
+{{ fkp.page_head("Pull requests", prs | length, "open pull request", total=total, level=1) }}
 {% set q = request.query_params %}
 {{ fkp.filter_links("/prs", q, "owner", owners, q.get("owner", ""), "All accounts") }}
 {{ fkp.filter_links("/prs", q, "who", WHO, q.get("who", ""), "Anyone's") }}
