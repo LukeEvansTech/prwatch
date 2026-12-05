@@ -21,7 +21,7 @@ CROSS = [
 # One of each kind of write: the Delegate form and the "Read now" button.
 WRITES = [
     ("/delegate", {"data": {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}}),
-    ("/sweep", {}),
+    ("/runs/now", {}),
 ]
 
 

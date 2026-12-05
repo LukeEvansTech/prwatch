@@ -3,6 +3,7 @@
 # pylint: disable=unused-argument
 
 import json
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -604,3 +605,44 @@ def test_without_a_survey_configured_the_page_says_so(env):
     s, db, _ = env
     sweep.run(db, s)
     assert "No survey configured" in TestClient(create_app(s, db)).get("/recommendations").text
+
+
+SAME = {"origin": "http://testserver", "sec-fetch-site": "same-origin"}
+
+
+def test_runs_is_the_shared_page_with_the_loop_passes_before_it(env):
+    s, db, _ = env
+    sweep.run(db, s)
+    page = TestClient(create_app(s, db)).get("/runs").text
+    assert page.index("Passes of the loop") < page.index("<th>Started</th><th>Trigger</th>")
+    assert "records read." in page and 'action="/runs/now"' in page
+    assert 'aria-current="page">Runs' in page and "This app&#39;s own reads" not in page
+
+
+def test_read_now_starts_a_sweep_or_says_one_is_going(env, monkeypatch):
+    s, db, _ = env
+    inside, release = threading.Event(), threading.Event()
+
+    def slow(*_a):
+        inside.set()
+        release.wait(5)
+        return 1
+
+    monkeypatch.setattr(sweep, "_run", slow)
+    client = TestClient(create_app(s, db))
+    got = client.post("/runs/now", headers=SAME, follow_redirects=False)
+    assert got.status_code == 303 and got.headers["location"] == "/runs?run=started"
+    assert inside.wait(5)
+    try:
+        again = client.post("/runs/now", headers=SAME, follow_redirects=False)
+        assert again.headers["location"] == "/runs?run=busy"
+    finally:
+        release.set()
+    assert client.post("/sweep", headers=SAME).status_code in (404, 405)  # the old path is gone
+
+
+def test_start_is_false_while_another_sweep_holds_the_lock(env):
+    s, db, _ = env
+    with runs.only(db):
+        assert sweep.start(db, s) is False
+    assert db.one("SELECT COUNT(*) n FROM runs")["n"] == 0

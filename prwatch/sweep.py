@@ -265,6 +265,12 @@ def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
         return _run(db, s, trigger) if mine else 0
 
 
+def start(db: DB, s: Settings, trigger: str = "manual") -> bool | str:
+    """A sweep in the background, for Read now: True once it holds the lock, False when another
+    sweep does. The lock decides, so two presses start one sweep."""
+    return runs.begin(db, lambda t: run(db, s, t) > 0, trigger)
+
+
 def _run(db: DB, s: Settings, trigger: str) -> int:
     run_id = runs.start(db, trigger)
     jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [

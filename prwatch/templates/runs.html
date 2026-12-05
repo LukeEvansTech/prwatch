@@ -1,7 +1,5 @@
-{% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
-{% block title %}Runs{% endblock %}
-{% block main %}
-{{ fkp.page_head("Runs", level=1) }}
+{% extends "fieldkit_runs.html" %}{% import "fieldkit_page.html" as fkp %}
+{% block before %}
 <section class="panel">
   {{ fkp.panel_head("Passes of the loop") }}
   {% if loop_runs %}
@@ -28,22 +26,5 @@
   {% else %}
   {{ fkp.empty("No pass on record") }}
   {% endif %}
-</section>
-<section class="panel">
-  {{ fkp.panel_head("This app's own reads") }}
-  <div class="scroll">
-    <table>
-      <thead><tr><th>Started</th><th>Status</th><th>Why</th></tr></thead>
-      <tbody>
-        {% for r in mine %}
-        <tr>
-          <td>{{ fkp.when(r["started"]) }}</td>
-          <td data-label="Status">{{ fkp.run_badge(r["status"]) }}</td>
-          <td data-label="Why">{{ r["trigger"] }}{% if r["error"] %}: {{ r["error"] }}{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
 </section>
 {% endblock %}
