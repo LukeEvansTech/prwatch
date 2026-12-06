@@ -724,10 +724,16 @@ def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, mon
 
     client = TestClient(create_app(s, db))
     page = client.get("/recommendations").text
-    link = '<a href="https://github.com/onedr0p/home-ops/commit/10cbfc8bf2abbe5f74f8509d6b7ee1ebcb4879cb" rel="noopener noreferrer">10cbfc8</a>'
-    assert f"From onedr0p/home-ops {link}</p>" in page
-    assert '<a href="https://github.com/up/ops/pull/77" rel="noopener noreferrer">#77</a>' in page
-    assert page.count("From ") == 4  # three decisions and the pull request; none for section 3
+    href = '<a href="https://github.com/onedr0p/home-ops/commit/10cbfc8bf2abbe5f74f8509d6b7ee1ebcb4879cb" rel="noopener noreferrer">'
+    link = f"{href}10cbfc8</a>"
+    assert f"{href}From onedr0p/home-ops 10cbfc8</a></p>" in page
+    assert (
+        '<a href="https://github.com/up/ops/pull/77" rel="noopener noreferrer">From up/ops #77</a>'
+        in page
+    )
+    # Each source says where it came from: one each for decisions 1 and 2, two for 4, and the
+    # pull request's; none for section 3.
+    assert page.count("From ") == 5
     one = client.get(f"/recommendations/{OWNER}/shop/5/1").text
     assert f"<dt>Source</dt><dd>{link}</dd>" in one
     assert "<dd>onedr0p</dd>" in one and "<dd>onedr0p/home-ops</dd>" in one

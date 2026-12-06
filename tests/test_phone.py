@@ -242,3 +242,153 @@ def test_pages_still_render_after_the_shared_queries(made):
         "/runs",
     ):
         assert client.get(path).status_code == 200, path
+
+
+SURVEY = """Intro words.
+
+## 1. Quiet the resolver logs
+
+[ana 1a2b3c4](https://github.com/ana/lab/commit/1a2b3c4) — `fix: quiet resolver logs`
+
+**What it does.** Sets one field on the resolver.
+
+**What blocks it.** A node change first.
+
+## 2. Swap the clock app
+
+**What it does.** Replaces one app with another.
+"""
+
+
+def ago(**kw):
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**kw)).replace(microsecond=0)
+
+
+def survey(db, items, delegate=None):
+    """Stored survey items, as a sweep keeps them; delegate is (pr, key) delegated 2 h ago."""
+    db.put("recommendations", {"items": items, "read": "2026-01-02T12:00:00Z"})
+    if delegate:
+        db.run(
+            "INSERT INTO delegations VALUES (?, ?, ?, ?)",
+            "example/garden",
+            *delegate,
+            ago(hours=2, minutes=30).isoformat(),
+        )
+
+
+def marked(kind, number, state, created, body="", closed=""):
+    path = "issues" if kind == "issue" else "pull"
+    return {
+        "kind": kind,
+        "repo": "example/garden",
+        "number": number,
+        "title": f"Survey {kind} {number}",
+        "url": f"{GH}/garden/{path}/{number}",
+        "state": state,
+        "created": created,
+        "closed": closed,
+        "body": body,
+    }
+
+
+def stored(db):
+    survey(
+        db,
+        [
+            marked("issue", 40, "open", ago(hours=7, minutes=30).isoformat(), SURVEY),
+            marked(
+                "pr",
+                41,
+                "open",
+                ago(hours=3, minutes=30).isoformat(),
+                "From [b](https://github.com/bo/ops/pull/77).",
+            ),
+            marked("pr", 30, "merged", "2026-01-01T09:00:00Z", closed="2026-01-02T14:00:00Z"),
+        ],
+        delegate=(40, "rec-2"),
+    )
+
+
+@pytest.fixture
+def recs(made, monkeypatch):
+    _, db = made
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    return TestClient(create_app(config.load(), db)), db
+
+
+def test_recommendations_answer_is_the_recorded_one(recs):
+    client, db = recs
+    stored(db)
+    assert client.get("/api/v1/recommendations").json() == fixture("recommendations.json")
+
+
+def test_recommendations_say_what_the_page_says(recs):
+    client, db = recs
+    stored(db)
+    got = client.get("/api/v1/recommendations").json()
+    page = client.get("/recommendations").text
+    assert got["decisions_text"] == "2 decisions" and "2 decisions</span>" in page
+    src = got["decisions"][0]["sources"][0]
+    assert f'rel="noopener noreferrer">{src["text"]}</a>' in page
+    assert got["decisions"][1]["delegated_text"] == "Delegated 2 h ago"
+    assert ">Delegated 2 h ago</span>" in page
+    assert got["decisions"][0]["raised_text"] in page
+    assert got["waiting"][0]["note"] in page
+    one = client.get("/recommendations/example/garden/40/1").text
+    for line in src["lines"]:
+        assert f"<dt>{line['label']}</dt><dd>{line['value']}</dd>" in one
+    for para in got["decisions"][0]["paragraphs"]:
+        assert para.split(". ", 1)[-1] in one
+
+
+def test_a_decision_with_two_sources_and_an_issue_with_no_sections(recs):
+    client, db = recs
+    two = (
+        "## 1. Two\n\n[a](https://github.com/a/x/commit/2c553c0) and"
+        " [b](https://github.com/b/y/pull/9).\n\n**What it does.** Two.\n"
+    )
+    survey(
+        db,
+        [
+            marked("issue", 50, "open", "2026-01-02T00:00:00Z", two),
+            marked("issue", 51, "open", "2026-01-01T00:00:00Z", "Just words.\n\nMore words."),
+        ],
+        delegate=(51, "rec"),
+    )
+    got = client.get("/api/v1/recommendations").json()
+    first, whole = got["decisions"]
+    assert [x["text"] for x in first["sources"]] == ["From a/x 2c553c0", "From b/y #9"]
+    assert first["sources"][1]["lines"] == [
+        {"label": "By", "value": "b"},
+        {"label": "Repository", "value": "b/y"},
+    ]  # no subject line when there is none
+    assert first["blocks"] is None and first["delegated_text"] is None
+    assert whole["id"] == "example/garden/51/0" and whole["sources"] == []
+    assert whole["paragraphs"] == ["Just words.", "More words."]
+    assert whole["what"] is None and whole["delegated_text"] == "Delegated 2 h ago"
+    assert got["decisions_text"] == "2 decisions"
+    assert got["waiting"] == [] and got["processed"] == []
+
+
+def test_recommendations_empty_and_not_configured(made, recs):
+    client, db = recs
+    got = client.get("/api/v1/recommendations").json()
+    assert got == {
+        "decisions_text": "0 decisions",
+        "decisions": [],
+        "waiting": [],
+        "processed": [],
+        "empty_text": "Recommendations not read yet",
+    }
+    assert "Recommendations not read yet" in client.get("/recommendations").text
+    survey(db, [])
+    assert client.get("/api/v1/recommendations").json()["empty_text"] == "Nothing to decide"
+
+    # Not configured: an earlier survey's items are not shown, on the page or the phone.
+    stored(db)
+    plain, _ = made
+    got = plain.get("/api/v1/recommendations").json()
+    assert got["decisions"] == got["waiting"] == got["processed"] == []
+    assert got["empty_text"] == "No survey configured"
+    assert "No survey configured" in plain.get("/recommendations").text
+    assert plain.post("/api/v1/recommendations").status_code == 405

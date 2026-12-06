@@ -4,19 +4,19 @@
 {% set sub %}{% if recs["read"] %}What the survey of upstream repositories proposed. Read from GitHub {{ fkp.when(recs["read"], relative=True) }}.{% endif %}{% endset %}
 {{ fkp.page_head("Recommendations", level=1, sub=sub) }}
 {% if not recs["read"] %}
-{{ fkp.empty("Recommendations not read yet" if configured else "No survey configured") }}
+{{ fkp.empty(recs["empty_text"]) }}
 {% else %}
 <section class="panel">
-  {{ fkp.panel_head("Needs your decision", count=recs["count"]) }}
+  {{ fkp.panel_head("Needs your decision", count=recs["count_text"]) }}
   {% for i in recs["waiting"] %}
   {% for d in i["decisions"] %}
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ d['n'] }}">{{ d["title"] }}</a></b>
       {{ m.sources(d["sources"]) }}
-      {% for label, text in d["paras"] if label | lower == "what it does" %}<p>{{ text }}</p>{% endfor %}
-      {% for label, text in d["paras"] if label | lower == "what blocks it" %}<p><b>What blocks it.</b> {{ text }}</p>{% endfor %}
-      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
+      {% if d | said("what it does") %}<p>{{ d | said("what it does") }}</p>{% endif %}
+      {% if d | said("what blocks it") %}<p><b>What blocks it.</b> {{ d | said("what blocks it") }}</p>{% endif %}
+      <p class="muted" title="{{ i['created'] | local }}">{{ i | raised }}</p>
       {% if i["url"] | github_url %}<div class="acts wrap"><a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a></div>{% endif %}
       {{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": "rec-" ~ d["n"]}, delegated, "/recommendations") }}
     </div>
@@ -25,13 +25,13 @@
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/0">{{ i["title"] }}</a></b>
-      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
+      <p class="muted" title="{{ i['created'] | local }}">{{ i | raised }}</p>
       {{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": "rec"}, delegated, "/recommendations") }}
     </div>
   </div>
   {% endfor %}
   {% else %}
-  {{ fkp.empty("Nothing to decide") }}
+  {{ fkp.empty(recs["empty_text"]) }}
   {% endfor %}
 </section>
 <section class="panel">
@@ -41,7 +41,7 @@
     <div>
       <b><a href="/pr/{{ i['repo'] }}/{{ i['number'] }}">{{ i["title"] }}</a></b>
       {{ m.sources(i["sources"]) }}
-      <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, opened {{ fkp.when(i["created"], relative=True) }}</p>
+      <p class="muted" title="{{ i['created'] | local }}">{{ i | raised("opened") }}</p>
     </div>
   </div>
   {% else %}
@@ -58,7 +58,7 @@
       <tr>
         <td>{% if i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}
           <small>{{ i["repo"] }}#{{ i["number"] }}</small></td>
-        <td data-label="Outcome">{% if i["kind"] == "issue" %}{{ fkp.badge("Decided") }}{% else %}{{ m.state(i["state"]) }}{% endif %}</td>
+        {% set word, tone = i | outcome %}<td data-label="Outcome">{{ fkp.badge(word, tone) }}</td>
         <td data-label="Raised">{{ fkp.when(i["created"]) }}</td>
         <td data-label="Ended">{{ fkp.when(i["closed"]) }}</td>
       </tr>
