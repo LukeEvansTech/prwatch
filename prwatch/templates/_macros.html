@@ -9,6 +9,8 @@
 
 {% macro action(a) %}{{ fkp.badge(a | action_word, ACTION_TONES.get(a, "")) }}{% endmacro %}
 
+{% macro sources(list) %}{% if list %}<p class="muted">From {% for s in list %}{{ s["repo"] }} <a href="{{ s['url'] }}" rel="noopener noreferrer">{{ s["id"] }}</a>{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}{% endmacro %}
+
 {% macro buttons(item) %}
 <div class="acts wrap">
   {% for b in item.get("actions") or [] %}{% if b.get("url") | github_url %}

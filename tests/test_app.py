@@ -654,3 +654,85 @@ def test_the_runs_status_line_shows_the_loops_last_pass_as_other_pages_do(env):
     assert "No pass on record" in client.get("/runs").text
     assert "No pass on record" in client.get("/").text
     assert ">Run now</button>" in client.get("/").text and "Read now" not in client.get("/").text
+
+
+EXAMPLE = (
+    "[onedr0p 10cbfc8](https://github.com/onedr0p/home-ops/commit/"
+    "10cbfc8bf2abbe5f74f8509d6b7ee1ebcb4879cb) — `feat(talos): quiet host dns logs`."
+)
+
+
+def test_sources_are_the_upstream_commits_and_pull_requests_a_text_links_to():
+    assert web.sources(EXAMPLE) == [
+        {
+            "creator": "onedr0p",
+            "repo": "onedr0p/home-ops",
+            "id": "10cbfc8",
+            "url": "https://github.com/onedr0p/home-ops/commit/"
+            "10cbfc8bf2abbe5f74f8509d6b7ee1ebcb4879cb",
+            "subject": "feat(talos): quiet host dns logs",
+        }
+    ]
+    several = (
+        "[a 3f3f4a2](https://github.com/a/x/commit/3f3f4a2) deploys `miru` and"
+        " [b](https://github.com/b/y/pull/42), [again](https://github.com/b/y/pull/42)."
+    )
+    assert [(s["repo"], s["id"], s["subject"]) for s in web.sources(several)] == [
+        ("a/x", "3f3f4a2", ""),  # backticks not straight after the link are no subject
+        ("b/y", "#42", ""),
+    ]
+    for ignored in (
+        "[x](https://gitlab.com/a/b/commit/3f3f4a2)",
+        "[x](http://github.com/a/b/commit/3f3f4a2)",
+        "[x](https://github.com/a/b/commit/3f3f4a2/file.py)",
+        "[x](https://github.com/a/b/commit/3f3f4a2?x=1)",
+        "[x](https://github.com/a/b/pull/4#top)",
+        "[x](https://github.com/a/b/issues/4)",
+        "[x](https://github.com/../b/commit/3f3f4a2)",
+        "[x](https://github.com/a/b/commit/3f3f4a)",
+        "[x](javascript:alert(1)//https://github.com/a/b/commit/3f3f4a2)",
+        "[x](https://github.com.evil.test/a/b/commit/3f3f4a2)",
+        "https://github.com/a/b/commit/3f3f4a2",
+        "nothing linked here",
+    ):
+        assert web.sources(ignored) == [], ignored
+    assert web.sources("[x](https://github.com/Me/Shop/pull/4)", own="me/shop") == []
+
+
+def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, monkeypatch):
+    s, db, _ = env
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    s = config.load()
+    body = (
+        f"## 1. Quiet the logs\n\n{EXAMPLE}\n\n**What it does.** Sets one field.\n\n"
+        "## 2. Hostile\n\n[<b>x</b>](https://github.com/<b>/y/commit/3f3f4a2) — `<i>s</i>` and"
+        " [ok](https://github.com/c/z/commit/abcdef1) — `<script>no</script>`.\n\n"
+        "## 3. Nothing linked\n\nJust words.\n\n"
+        "## 4. Two\n\n[a 2c553c0](https://github.com/a/x/commit/2c553c0) and"
+        " [2abd126](https://github.com/a/x/commit/2abd126).\n\n**What it does.** Two.\n"
+    )
+    pr = marked_item("pr", 3, "open", "Came from [u](https://github.com/up/ops/pull/77).")
+    monkeypatch.setattr(
+        sweep.github, "marked", lambda *_a: [marked_item("issue", 5, "open", body), pr]
+    )
+    sweep.run(db, s)
+    got = web.recommendations(db)["waiting"][0]["decisions"]
+    assert got[0]["paras"] == [("What it does", "Sets one field.")]  # not said twice
+    assert [x["id"] for x in got[1]["sources"]] == ["abcdef1"] and got[2]["sources"] == []
+    assert got[3]["paras"] == [("What it does", "Two.")] and len(got[3]["sources"]) == 2
+    assert got[1]["paras"]  # words beside the links stay
+
+    client = TestClient(create_app(s, db))
+    page = client.get("/recommendations").text
+    link = '<a href="https://github.com/onedr0p/home-ops/commit/10cbfc8bf2abbe5f74f8509d6b7ee1ebcb4879cb" rel="noopener noreferrer">10cbfc8</a>'
+    assert f"From onedr0p/home-ops {link}</p>" in page
+    assert '<a href="https://github.com/up/ops/pull/77" rel="noopener noreferrer">#77</a>' in page
+    assert page.count("From ") == 4  # three decisions and the pull request; none for section 3
+    one = client.get(f"/recommendations/{OWNER}/shop/5/1").text
+    assert f"<dt>Source</dt><dd>{link}</dd>" in one
+    assert "<dd>onedr0p</dd>" in one and "<dd>onedr0p/home-ops</dd>" in one
+    assert "<dd>feat(talos): quiet host dns logs</dd>" in one
+    hostile = client.get(f"/recommendations/{OWNER}/shop/5/2").text
+    assert "<script>" not in hostile and "&lt;script&gt;no&lt;/script&gt;" in hostile
+    assert "<b>x</b>" not in hostile and "<i>" not in hostile
+    assert "<dt>Source</dt>" not in client.get(f"/recommendations/{OWNER}/shop/5/3").text

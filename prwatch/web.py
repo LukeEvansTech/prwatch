@@ -166,7 +166,47 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text)).strip()
 
 
-def decisions(body: str) -> list[dict]:
+# A markdown link, then the upstream subject if a dash and backticked words follow it.
+SOURCE_LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]*)\)(?:\s*[—–-]\s*`([^`\n]{1,200})`)?")
+UPSTREAM = re.compile(
+    r"https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/"
+    r"(?:commit/([0-9a-f]{7,40})|pull/([1-9][0-9]{0,6}))"
+)
+
+
+def sources(text: str, own: str = "") -> list[dict]:
+    """Where an idea came from: each link in the text to a commit or pull request on GitHub,
+    other than in ``own`` (the repository the text lives in). The address is built again from
+    the parts read, so nothing else in the text can become a link."""
+    out: list[dict] = []
+    for m in SOURCE_LINK.finditer(text):
+        up = UPSTREAM.fullmatch(m[1])
+        if not up or "" in (up[1].strip("."), up[2].strip(".")):  # "." and ".." are no names
+            continue
+        repo = f"{up[1]}/{up[2]}"
+        sha, pr = up[3], up[4]
+        url = f"https://github.com/{repo}/" + (f"commit/{sha}" if sha else f"pull/{pr}")
+        if repo.lower() == own.lower() or any(s["url"] == url for s in out):
+            continue
+        out.append(
+            {
+                "creator": up[1],
+                "repo": repo,
+                "id": sha[:7] if sha else f"#{pr}",
+                "url": url,
+                "subject": m[2] or "",
+            }
+        )
+    return out
+
+
+def _only_sources(para: str) -> bool:
+    """A paragraph that says nothing but its source links, their subjects and "and"."""
+    rest = SOURCE_LINK.sub(lambda m: "" if UPSTREAM.fullmatch(m[1]) else m[0], para)
+    return bool(sources(para)) and not re.sub(r"\band\b|[\s.,;:+—–-]", "", rest)
+
+
+def decisions(body: str, own: str = "") -> list[dict]:
     """The numbered sections of a survey's issue ("## 1. Title"), one per decision: its number,
     the title and its paragraphs as (label, text), the label being a paragraph's bold opening
     words."""
@@ -177,12 +217,17 @@ def decisions(body: str) -> list[dict]:
             0
         ]  # what follows the list
         paras = []
-        for para in re.split(r"\n\s*\n", text):
+        blocks = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+        # A section opens with where its idea came from.
+        found = sources(blocks[0], own) if blocks else []
+        if found and _only_sources(blocks[0]):
+            blocks = blocks[1:]  # shown as its sources; the words would repeat them
+        for para in blocks:
             m = re.match(r"\s*\*\*([^*]+?)\.?\*\*\s*(.*)", para, flags=re.S)
             label, rest = (m.group(1), m.group(2)) if m else ("", para)
             if _plain(rest):
                 paras.append((_plain(label), _plain(rest)))
-        out.append({"n": int(n), "title": _plain(title), "paras": paras})
+        out.append({"n": int(n), "title": _plain(title), "paras": paras, "sources": found})
     return out
 
 
@@ -192,7 +237,10 @@ def recommendations(db: DB) -> dict:
     items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
     waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
     for i in waiting:
-        i["decisions"] = decisions(i["body"])
+        i["decisions"] = decisions(i["body"], i["repo"])
+    for i in items:
+        if i["kind"] == "pr":
+            i["sources"] = sources(i.get("body") or "", i["repo"])  # none until a sweep keeps its body
     return {
         "read": got.get("read", ""),
         "waiting": waiting,
@@ -469,7 +517,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             found = [d for d in i["decisions"] if d["n"] == n]
             if not found and n == 0 and not i["decisions"]:
                 paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
-                found = [{"n": 0, "title": i["title"], "paras": paras}]
+                found = [{"n": 0, "title": i["title"], "paras": paras, "sources": []}]
             if found:
                 return page(
                     request,

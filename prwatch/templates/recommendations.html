@@ -13,6 +13,7 @@
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ d['n'] }}">{{ d["title"] }}</a></b>
+      {{ m.sources(d["sources"]) }}
       {% for label, text in d["paras"] if label | lower == "what it does" %}<p>{{ text }}</p>{% endfor %}
       {% for label, text in d["paras"] if label | lower == "what blocks it" %}<p><b>What blocks it.</b> {{ text }}</p>{% endfor %}
       <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, raised {{ fkp.when(i["created"], relative=True) }}</p>
@@ -39,6 +40,7 @@
   <div class="item">
     <div>
       <b><a href="/pr/{{ i['repo'] }}/{{ i['number'] }}">{{ i["title"] }}</a></b>
+      {{ m.sources(i["sources"]) }}
       <p class="muted">{{ i["repo"] }}#{{ i["number"] }}, opened {{ fkp.when(i["created"], relative=True) }}</p>
     </div>
   </div>
