@@ -30,7 +30,7 @@ fieldkit @ git+https://github.com/LukeEvansTech/fieldkit@v0.26.1
     # via -r requirements.in
 h11==0.16.0
     # via uvicorn
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   requests
