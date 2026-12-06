@@ -61,6 +61,12 @@ CHECK_WORDS = {
 }
 CHECK_TONES = {"green": "ok", "red": "bad", "pending": "warn"}
 STATE_TONES = {"merged": "ok", "closed": "warn"}
+# The Recommendations page's headings and the labels of a decision's paragraphs.
+DECISIONS_TITLE = "Needs your decision"
+WAITING_TITLE = "Recommended, waiting to merge"
+PROCESSED_TITLE = "Processed"
+WHAT = "What it does"
+BLOCKS = "What blocks it"
 # A pass of the loop: anything not listed went wrong.
 OUTCOME_TONES = {"changed": "ok", "nothing": "ok", "partial": "warn"}
 TABS = [
@@ -248,8 +254,13 @@ def whole_issue(i: dict) -> dict:
 
 
 def said(d: dict, label: str) -> str | None:
-    """The first paragraph of a decision under a label ("what it does"); None if none."""
-    return next((t for k, t in d["paras"] if k.lower() == label), None)
+    """The first paragraph of a decision under a label (WHAT); None if none."""
+    return next((t for k, t in d["paras"] if k.lower() == label.lower()), None)
+
+
+def label_word(label: str) -> str:
+    """A paragraph's label as printed in front of it: "What it does."."""
+    return f"{label}."
 
 
 def raised(i: dict, verb: str = "raised") -> str:
@@ -367,6 +378,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         target=target,
         source_words=source_words,
         said=said,
+        label_word=label_word,
         raised=raised,
         delegated_text=delegated_text,
         outcome=outcome,
@@ -377,6 +389,11 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         CHECK_TONES=CHECK_TONES,
         STATE_TONES=STATE_TONES,
         OUTCOME_TONES=OUTCOME_TONES,
+        DECISIONS_TITLE=DECISIONS_TITLE,
+        WAITING_TITLE=WAITING_TITLE,
+        PROCESSED_TITLE=PROCESSED_TITLE,
+        WHAT=WHAT,
+        BLOCKS=BLOCKS,
         WHO=[("hand-written", "Hand-written"), ("loop", "The loop's")],
         CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
     )
@@ -812,9 +829,9 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                     {
                         "id": f"{i['repo']}/{i['number']}/{d['n']}",
                         "title": d["title"],
-                        "what": said(d, "what it does"),
-                        "blocks": said(d, "what blocks it"),
-                        "paragraphs": [f"{k}. {t}" if k else t for k, t in d["paras"]],
+                        "what": said(d, WHAT),
+                        "blocks": said(d, BLOCKS),
+                        "paragraphs": [f"{label_word(k)} {t}" if k else t for k, t in d["paras"]],
                         "sources": [source_words(x) for x in d["sources"]],
                         "issue_url": github_url(i["url"]) or None,
                         "raised_text": raised(i),
@@ -828,6 +845,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             word, tone = outcome(i)
             done.append(
                 {
+                    "id": f"{i['repo']}/{i['number']}",
                     "title": i["title"],
                     "repo": i["repo"],
                     "number": i["number"],
@@ -838,10 +856,16 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                 }
             )
         return {
+            "decisions_title": DECISIONS_TITLE,
+            "waiting_title": WAITING_TITLE,
+            "processed_title": PROCESSED_TITLE,
+            "what_label": label_word(WHAT),
+            "blocks_label": label_word(BLOCKS),
             "decisions_text": recs["count_text"],
             "decisions": decided,
             "waiting": [
                 {
+                    "id": f"{i['repo']}/{i['number']}",
                     "title": i["title"],
                     "repo": i["repo"],
                     "number": i["number"],

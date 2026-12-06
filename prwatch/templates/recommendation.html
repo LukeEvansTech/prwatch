@@ -17,7 +17,7 @@
 </section>
 {% endif %}
 <section class="panel pad">
-  {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label }}.</b> {% endif %}{{ text }}</p>{% endfor %}
+  {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label | label_word }}</b> {% endif %}{{ text }}</p>{% endfor %}
 </section>
 {{ m.delegate({"repo": i["repo"], "pr": i["number"], "key": key}, delegated, back) }}
 <div class="acts wrap">
