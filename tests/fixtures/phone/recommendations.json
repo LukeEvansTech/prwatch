@@ -1,0 +1,86 @@
+{
+  "decisions_text": "2 decisions",
+  "decisions": [
+    {
+      "id": "example/garden/40/1",
+      "title": "Quiet the resolver logs",
+      "what": "Sets one field on the resolver.",
+      "blocks": "A node change first.",
+      "paragraphs": [
+        "What it does. Sets one field on the resolver.",
+        "What blocks it. A node change first."
+      ],
+      "sources": [
+        {
+          "text": "From ana/lab 1a2b3c4",
+          "url": "https://github.com/ana/lab/commit/1a2b3c4",
+          "lines": [
+            {
+              "label": "By",
+              "value": "ana"
+            },
+            {
+              "label": "Repository",
+              "value": "ana/lab"
+            },
+            {
+              "label": "Subject",
+              "value": "fix: quiet resolver logs"
+            }
+          ]
+        }
+      ],
+      "issue_url": "https://github.com/example/garden/issues/40",
+      "raised_text": "example/garden#40, raised 7 h ago",
+      "delegated_text": null
+    },
+    {
+      "id": "example/garden/40/2",
+      "title": "Swap the clock app",
+      "what": "Replaces one app with another.",
+      "blocks": null,
+      "paragraphs": ["What it does. Replaces one app with another."],
+      "sources": [],
+      "issue_url": "https://github.com/example/garden/issues/40",
+      "raised_text": "example/garden#40, raised 7 h ago",
+      "delegated_text": "Delegated 2 h ago"
+    }
+  ],
+  "waiting": [
+    {
+      "title": "Survey pr 41",
+      "repo": "example/garden",
+      "number": 41,
+      "url": "https://github.com/example/garden/pull/41",
+      "note": "example/garden#41, opened 3 h ago",
+      "sources": [
+        {
+          "text": "From bo/ops #77",
+          "url": "https://github.com/bo/ops/pull/77",
+          "lines": [
+            {
+              "label": "By",
+              "value": "bo"
+            },
+            {
+              "label": "Repository",
+              "value": "bo/ops"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "processed": [
+    {
+      "title": "Survey pr 30",
+      "repo": "example/garden",
+      "number": 30,
+      "url": "https://github.com/example/garden/pull/30",
+      "outcome": "Merged",
+      "tone": "ok",
+      "when": "Fri 2 Jan 2026, 14:00"
+    }
+  ],
+  "empty_text": "Nothing to decide"
+}

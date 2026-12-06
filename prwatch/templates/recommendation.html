@@ -11,9 +11,7 @@
   {% for s in d["sources"] %}
   <dl class="facts">
     <dt>Source</dt><dd><a href="{{ s['url'] }}" rel="noopener noreferrer">{{ s["id"] }}</a></dd>
-    <dt>By</dt><dd>{{ s["creator"] }}</dd>
-    <dt>Repository</dt><dd>{{ s["repo"] }}</dd>
-    {% if s["subject"] %}<dt>Subject</dt><dd>{{ s["subject"] }}</dd>{% endif %}
+    {% for line in (s | source_words)["lines"] %}<dt>{{ line["label"] }}</dt><dd>{{ line["value"] }}</dd>{% endfor %}
   </dl>
   {% endfor %}
 </section>

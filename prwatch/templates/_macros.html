@@ -9,7 +9,7 @@
 
 {% macro action(a) %}{{ fkp.badge(a | action_word, ACTION_TONES.get(a, "")) }}{% endmacro %}
 
-{% macro sources(list) %}{% if list %}<p class="muted">From {% for s in list %}{{ s["repo"] }} <a href="{{ s['url'] }}" rel="noopener noreferrer">{{ s["id"] }}</a>{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}{% endmacro %}
+{% macro sources(list) %}{% if list %}<p class="muted">{% for s in list %}<a href="{{ s['url'] }}" rel="noopener noreferrer">{{ (s | source_words)["text"] }}</a>{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}{% endmacro %}
 
 {% macro buttons(item) %}
 <div class="acts wrap">
@@ -30,7 +30,7 @@
   <input type="hidden" name="key" value="{{ t['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if when %}
-  {{ fkp.badge("Delegated", "ok") }} <span class="muted">{{ fkp.when(when, relative=True) }}. The loop takes it on its next pass.</span>
+  {{ fkp.badge(when | delegated_text, "ok", when | local) }} <span class="muted">The loop takes it on its next pass.</span>
   <button class="btn" type="submit">Delegate again</button>
   {% else %}
   <button class="btn" type="submit"{% if t["repo"] %} aria-label="Delegate {{ t['repo'] }}#{{ t['pr'] }} to the loop"{% endif %}>Delegate to the loop</button>

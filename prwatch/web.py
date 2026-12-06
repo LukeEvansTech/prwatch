@@ -231,9 +231,46 @@ def decisions(body: str, own: str = "") -> list[dict]:
     return out
 
 
-def recommendations(db: DB) -> dict:
-    """What the survey left: decisions still open, pull requests waiting, and what is done."""
-    got = db.get("recommendations", {})
+def source_words(src: dict) -> dict:
+    """A source as the pages and the phone word it: one line, and its facts."""
+    lines = [("By", src["creator"]), ("Repository", src["repo"]), ("Subject", src["subject"])]
+    return {
+        "text": f"From {src['repo']} {src['id']}",
+        "url": src["url"],
+        "lines": [{"label": k, "value": v} for k, v in lines if v],
+    }
+
+
+def whole_issue(i: dict) -> dict:
+    """An issue with no numbered sections, as its one decision (number 0)."""
+    paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
+    return {"n": 0, "title": i["title"], "paras": paras, "sources": []}
+
+
+def said(d: dict, label: str) -> str | None:
+    """The first paragraph of a decision under a label ("what it does"); None if none."""
+    return next((t for k, t in d["paras"] if k.lower() == label), None)
+
+
+def raised(i: dict, verb: str = "raised") -> str:
+    return f"{i['repo']}#{i['number']}, {verb} {pages.ago(i['created'])}"
+
+
+def delegated_text(when: str | None) -> str | None:
+    return f"Delegated {pages.ago(when)}" if when else None
+
+
+def outcome(i: dict) -> tuple[str, str]:
+    """How a processed recommendation ended, as (word, tone)."""
+    if i["kind"] == "issue":
+        return "Decided", "plain"
+    return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
+
+
+def recommendations(db: DB, configured: bool = True) -> dict:
+    """What the survey left: decisions still open, pull requests waiting, and what is done.
+    With no survey configured, nothing: what an earlier survey left is no longer read."""
+    got = db.get("recommendations", {}) if configured else {}
     items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
     waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
     for i in waiting:
@@ -242,11 +279,19 @@ def recommendations(db: DB) -> dict:
         if i["kind"] == "pr":
             # None until a sweep has kept the pull request's body.
             i["sources"] = sources(i.get("body") or "", i["repo"])
+    # An issue whose sections could not be told apart still counts as one decision.
+    count = sum(len(i["decisions"]) or 1 for i in waiting)
+    read = got.get("read", "")
+    if not configured:
+        empty = "No survey configured"
+    else:
+        empty = "Nothing to decide" if read else "Recommendations not read yet"
     return {
-        "read": got.get("read", ""),
+        "read": read,
         "waiting": waiting,
-        # An issue whose sections could not be told apart still counts as one decision.
-        "count": sum(len(i["decisions"]) or 1 for i in waiting),
+        "count": count,
+        "count_text": pages.count(count, "decision"),
+        "empty_text": empty,
         "open": [i for i in items if i["kind"] == "pr" and i["state"] == "open"],
         "done": [i for i in items if i["state"] != "open"][:PAGE],
     }
@@ -316,7 +361,15 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     app.add_middleware(guard.HostGuard, hosts=hosts)
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(
-        github_url=github_url, whose=whose, action_word=action_word, target=target
+        github_url=github_url,
+        whose=whose,
+        action_word=action_word,
+        target=target,
+        source_words=source_words,
+        said=said,
+        raised=raised,
+        delegated_text=delegated_text,
+        outcome=outcome,
     )
     tpl.env.globals.update(
         ACTION_TONES=ACTION_TONES,
@@ -354,7 +407,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         return {
             "needs": len(report.get("needs_you") or []) or None,
             "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
-            "recs": recommendations(db)["count"] or None,
+            "recs": recommendations(db, bool(s.recommend))["count"] or None,
         }
 
     def last_pass() -> tuple[str, str]:
@@ -502,8 +555,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             request,
             "recommendations.html",
             "recs",
-            recs=recommendations(db),
-            configured=bool(s.recommend),
+            recs=recommendations(db, bool(s.recommend)),
             delegated=delegated(),
         )
 
@@ -512,13 +564,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         """One decision on a page of its own: section n of an open issue, 0 being an issue
         with no numbered sections, shown whole."""
         repo = f"{owner}/{name}"
-        for i in recommendations(db)["waiting"]:
+        for i in recommendations(db, bool(s.recommend))["waiting"]:
             if i["repo"].lower() != repo.lower() or i["number"] != number:
                 continue
-            found = [d for d in i["decisions"] if d["n"] == n]
-            if not found and n == 0 and not i["decisions"]:
-                paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
-                found = [{"n": 0, "title": i["title"], "paras": paras, "sources": []}]
+            found = [d for d in i["decisions"] or [whole_issue(i)] if d["n"] == n]
             if found:
                 return page(
                     request,
@@ -749,6 +798,61 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                 for h in report.get("handwritten") or []
             ],
             "footer": str(report.get("footer") or ""),
+        }
+
+    @app.get("/api/v1/recommendations")
+    def recommendations_json() -> dict:
+        recs = recommendations(db, bool(s.recommend))
+        when = app.state.delegated()
+        decided = []
+        for i in recs["waiting"]:
+            for d in i["decisions"] or [whole_issue(i)]:
+                key = f"rec-{d['n']}" if d["n"] else "rec"
+                decided.append(
+                    {
+                        "id": f"{i['repo']}/{i['number']}/{d['n']}",
+                        "title": d["title"],
+                        "what": said(d, "what it does"),
+                        "blocks": said(d, "what blocks it"),
+                        "paragraphs": [f"{k}. {t}" if k else t for k, t in d["paras"]],
+                        "sources": [source_words(x) for x in d["sources"]],
+                        "issue_url": github_url(i["url"]) or None,
+                        "raised_text": raised(i),
+                        "delegated_text": delegated_text(
+                            when.get((i["repo"].lower(), i["number"], key))
+                        ),
+                    }
+                )
+        done = []
+        for i in recs["done"]:
+            word, tone = outcome(i)
+            done.append(
+                {
+                    "title": i["title"],
+                    "repo": i["repo"],
+                    "number": i["number"],
+                    "url": github_url(i["url"]) or None,
+                    "outcome": word,
+                    "tone": tone,
+                    "when": pages.local(i["closed"], s.common.timezone),
+                }
+            )
+        return {
+            "decisions_text": recs["count_text"],
+            "decisions": decided,
+            "waiting": [
+                {
+                    "title": i["title"],
+                    "repo": i["repo"],
+                    "number": i["number"],
+                    "url": github_url(i["url"]) or None,
+                    "note": raised(i, "opened"),
+                    "sources": [source_words(x) for x in i["sources"]],
+                }
+                for i in recs["open"]
+            ],
+            "processed": done,
+            "empty_text": recs["empty_text"],
         }
 
     @app.get("/api/v1/lessons")
