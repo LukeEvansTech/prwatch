@@ -332,6 +332,11 @@ def test_recommendations_say_what_the_page_says(recs):
     assert f'rel="noopener noreferrer">{src["text"]}</a>' in page
     assert got["decisions"][1]["delegated_text"] == "Delegated 2 h ago"
     assert ">Delegated 2 h ago</span>" in page
+    for key in ("decisions_title", "waiting_title", "processed_title"):
+        assert f"<h2>{got[key]}</h2>" in page
+    assert f'<b>{got["blocks_label"]}</b> {got["decisions"][0]["blocks"]}' in page
+    assert [w["id"] for w in got["waiting"]] == ["example/garden/41"]
+    assert [p["id"] for p in got["processed"]] == ["example/garden/30"]
     assert got["decisions"][0]["raised_text"] in page
     assert got["waiting"][0]["note"] in page
     one = client.get("/recommendations/example/garden/40/1").text
@@ -339,6 +344,7 @@ def test_recommendations_say_what_the_page_says(recs):
         assert f"<dt>{line['label']}</dt><dd>{line['value']}</dd>" in one
     for para in got["decisions"][0]["paragraphs"]:
         assert para.split(". ", 1)[-1] in one
+    assert f'<b>{got["what_label"]}</b> {got["decisions"][0]["what"]}' in one
 
 
 def test_a_decision_with_two_sources_and_an_issue_with_no_sections(recs):
@@ -374,6 +380,11 @@ def test_recommendations_empty_and_not_configured(made, recs):
     client, db = recs
     got = client.get("/api/v1/recommendations").json()
     assert got == {
+        "decisions_title": "Needs your decision",
+        "waiting_title": "Recommended, waiting to merge",
+        "processed_title": "Processed",
+        "what_label": "What it does.",
+        "blocks_label": "What blocks it.",
         "decisions_text": "0 decisions",
         "decisions": [],
         "waiting": [],
