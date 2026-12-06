@@ -6,6 +6,18 @@
   {{ fkp.badge("Needs your decision", "warn") }}
   <span class="muted">raised {{ fkp.when(i["created"], relative=True) }} by the survey</span>
 </p>
+{% if d["sources"] %}
+<section class="panel pad">
+  {% for s in d["sources"] %}
+  <dl class="facts">
+    <dt>Source</dt><dd><a href="{{ s['url'] }}" rel="noopener noreferrer">{{ s["id"] }}</a></dd>
+    <dt>By</dt><dd>{{ s["creator"] }}</dd>
+    <dt>Repository</dt><dd>{{ s["repo"] }}</dd>
+    {% if s["subject"] %}<dt>Subject</dt><dd>{{ s["subject"] }}</dd>{% endif %}
+  </dl>
+  {% endfor %}
+</section>
+{% endif %}
 <section class="panel pad">
   {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label }}.</b> {% endif %}{{ text }}</p>{% endfor %}
 </section>

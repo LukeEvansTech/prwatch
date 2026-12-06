@@ -77,7 +77,7 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                     "state": "merged" if merged else i["state"],
                     "created": i["created_at"],
                     "closed": i.get("closed_at") or "",
-                    "body": (i.get("body") or "") if kind == "issue" else "",
+                    "body": i.get("body") or "",
                 }
             )
     return out
