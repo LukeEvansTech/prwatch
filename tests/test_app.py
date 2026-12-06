@@ -695,8 +695,8 @@ def test_sources_are_the_upstream_commits_and_pull_requests_a_text_links_to():
         "https://github.com/a/b/commit/3f3f4a2",
         "nothing linked here",
     ):
-        assert web.sources(ignored) == [], ignored
-    assert web.sources("[x](https://github.com/Me/Shop/pull/4)", own="me/shop") == []
+        assert not web.sources(ignored), ignored
+    assert not web.sources("[x](https://github.com/Me/Shop/pull/4)", own="me/shop")
 
 
 def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, monkeypatch):

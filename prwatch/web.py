@@ -240,7 +240,8 @@ def recommendations(db: DB) -> dict:
         i["decisions"] = decisions(i["body"], i["repo"])
     for i in items:
         if i["kind"] == "pr":
-            i["sources"] = sources(i.get("body") or "", i["repo"])  # none until a sweep keeps its body
+            # None until a sweep has kept the pull request's body.
+            i["sources"] = sources(i.get("body") or "", i["repo"])
     return {
         "read": got.get("read", ""),
         "waiting": waiting,
