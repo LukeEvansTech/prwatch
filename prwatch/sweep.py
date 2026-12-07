@@ -8,6 +8,7 @@ merged or closed only when GitHub itself said so.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import time
 from typing import Callable
@@ -178,7 +179,15 @@ def store_pass(db: DB, rec: dict) -> bool:
         report = json.dumps(report)
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
+    # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
+    # Only a pass seen for the first time settles it, so a decision put back stays back.
+    new = not db.one("SELECT 1 FROM passes WHERE id = ?", pass_id)
+    found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done" and new]
     with db.tx() as c:  # one pass is stored whole or not at all
+        c.executemany(
+            "INSERT OR IGNORE INTO settled VALUES (?, ?, ?, ?)",
+            [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
+        )
         c.execute(
             "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
             (pass_id, rec["_time"], report),
