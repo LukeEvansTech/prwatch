@@ -14,7 +14,14 @@
       "conflict": true,
       "created_at": "2025-12-29T10:30:00Z",
       "url": "https://github.com/example/widgets/pull/9",
-      "last_action": ""
+      "last_action": "",
+      "delegate": {
+        "repo": "example/widgets",
+        "pr": 9,
+        "key": "pr",
+        "label": "Delegate to the loop",
+        "delegated_text": null
+      }
     },
     {
       "repo": "example/widgets",
@@ -30,7 +37,14 @@
       "conflict": false,
       "created_at": "2026-01-01T09:00:00Z",
       "url": "https://github.com/example/widgets/pull/12",
-      "last_action": "reran: Flaky plan check"
+      "last_action": "reran: Flaky plan check",
+      "delegate": {
+        "repo": "example/widgets",
+        "pr": 12,
+        "key": "pr",
+        "label": "Delegate again",
+        "delegated_text": "Delegated 2 h ago"
+      }
     },
     {
       "repo": "example/gadgets",
@@ -46,7 +60,14 @@
       "conflict": false,
       "created_at": "2026-01-02T05:00:00Z",
       "url": "https://github.com/example/gadgets/pull/8",
-      "last_action": ""
+      "last_action": "",
+      "delegate": {
+        "repo": "example/gadgets",
+        "pr": 8,
+        "key": "pr",
+        "label": "Delegate to the loop",
+        "delegated_text": null
+      }
     }
   ],
   "page": 1,

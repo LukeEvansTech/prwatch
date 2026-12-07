@@ -20,20 +20,20 @@
 {% if item.get("command") %}<code class="cmd">{{ item["command"] }}</code>{% endif %}
 {% endmacro %}
 
-{# The Delegate button for one item, and when it was last pressed. t is the item's target.
-   The button stays after a press: a later pass can hand the same item back for a new reason. #}
-{% macro delegate(t, delegated, back) %}
-{% if t %}{% set when = delegated.get((t["repo"] | lower, t["pr"], t["key"])) %}
+{# The Delegate button for one item, and when it was last pressed. b is the item's button,
+   from the button filter (none where there is no button). #}
+{% macro delegate(b, back) %}
+{% if b %}
 <form method="post" action="/delegate" class="row">
-  <input type="hidden" name="repo" value="{{ t['repo'] }}">
-  <input type="hidden" name="pr" value="{{ t['pr'] }}">
-  <input type="hidden" name="key" value="{{ t['key'] }}">
+  <input type="hidden" name="repo" value="{{ b['repo'] }}">
+  <input type="hidden" name="pr" value="{{ b['pr'] }}">
+  <input type="hidden" name="key" value="{{ b['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
-  {% if when %}
-  {{ fkp.badge(when | delegated_text, "ok", when | local) }} <span class="muted">The loop takes it on its next pass.</span>
-  <button class="btn" type="submit">Delegate again</button>
+  {% if b["when"] %}
+  {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} <span class="muted">The loop takes it on its next pass.</span>
+  <button class="btn" type="submit">{{ b["label"] }}</button>
   {% else %}
-  <button class="btn" type="submit"{% if t["repo"] %} aria-label="Delegate {{ t['repo'] }}#{{ t['pr'] }} to the loop"{% endif %}>Delegate to the loop</button>
+  <button class="btn" type="submit"{% if b["repo"] %} aria-label="Delegate {{ b['repo'] }}#{{ b['pr'] }} to the loop"{% endif %}>{{ b["label"] }}</button>
   {% endif %}
 </form>
 {% endif %}
@@ -49,7 +49,7 @@
       <b>{% if n.get("url") | github_url %}<a href="{{ n['url'] | github_url }}">{{ n.get("title") }}</a>{% else %}{{ n.get("title") }}{% endif %}</b>
       <p>{{ n.get("why") }}</p>
       {{ buttons(n) }}
-      {% if delegated is not none %}{{ delegate(n | target, delegated, "/") }}{% endif %}
+      {% if delegated is not none %}{{ delegate(n | target | button(delegated), "/") }}{% endif %}
     </div>
   </div>
   {% else %}

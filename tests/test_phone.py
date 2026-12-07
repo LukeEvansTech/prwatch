@@ -176,6 +176,11 @@ def seed(db):
             "read": "2026-01-02 12:00:00",
         },
     )
+    # The first need and its pull request were handed to the loop; nothing else was.
+    db.run(
+        "INSERT INTO delegations VALUES ('example/widgets', 12, 'pr', ?)",
+        ago(hours=2, minutes=30).isoformat(),
+    )
     db.run(
         "INSERT INTO runs (id, started, finished, status, trigger, listings, alerts, error)"
         " VALUES (1, '2026-01-02 12:30:00', '2026-01-02 12:30:09', 'success', 'schedule', 3, '', NULL)"
@@ -403,3 +408,99 @@ def test_recommendations_empty_and_not_configured(made, recs):
     assert got["empty_text"] == "No survey configured"
     assert "No survey configured" in plain.get("/recommendations").text
     assert plain.post("/api/v1/recommendations").status_code == 405
+
+
+def buttons(client):
+    """Every Delegate object the three lists send, with the list it came from."""
+    needs = client.get("/api/v1/needs").json()["needs_you"]
+    pulls = client.get("/api/v1/pulls").json()["items"]
+    decided = client.get("/api/v1/recommendations").json()["decisions"]
+    return [("needs", n["delegate"]) for n in needs] + [
+        (kind, i["delegate"]) for kind, rows in (("pulls", pulls), ("recs", decided)) for i in rows
+    ]
+
+
+def test_the_phone_sends_the_button_the_page_draws(recs):
+    client, db = recs
+    seed(db)
+    stored(db)
+    page = client.get("/").text
+    assert '>Delegate again</button>' in page and "Delegated 2 h ago" in page
+    got = client.get("/api/v1/needs").json()["needs_you"]
+    assert got[0]["delegate"]["label"] == "Delegate again" and got[1]["delegate"] is None
+    assert f'>{fixture("pulls.json")["items"][0]["delegate"]["label"]}</button>' in client.get(
+        "/pr/example/widgets/9"
+    ).text
+    assert "Delegate" not in client.get("/pr/example/gadgets/7").text  # merged: no button
+
+
+def test_every_button_posted_back_is_recorded_and_shown(recs):
+    client, db = recs
+    seed(db)
+    stored(db)
+    sent = [(kind, b) for kind, b in buttons(client) if b]
+    assert {kind for kind, _ in sent} == {"needs", "pulls", "recs"}
+    for kind, b in sent:
+        body = {k: b[k] for k in ("repo", "pr", "key")}
+        got = client.post("/api/v1/delegate", json=body)
+        assert (got.status_code, got.json()) == (200, fixture("delegate_ok.json")), (kind, b)
+        listed = client.get("/delegations").json()
+        assert [d for d in listed if (d["repo"], d["pr"], d["key"]) == tuple(body.values())], b
+    after = [b for _, b in buttons(client) if b]
+    assert {b["delegated_text"] for b in after} == {"Delegated just now"}
+    assert {b["label"] for b in after} == {"Delegate again"}
+
+
+@pytest.mark.parametrize(
+    "body, status, error",
+    [
+        (b"not json", 400, "BODY"),
+        (b"[]", 400, "BODY"),
+        (b'"pr"', 400, "BODY"),
+        ({"repo": "example/widgets", "pr": 12}, 400, "BODY"),
+        ({"repo": "example/widgets", "pr": 12, "key": "pr", "back": "/"}, 400, "BODY"),
+        ({"repo": "example/widgets", "pr": "12", "key": "pr"}, 400, "BODY"),
+        ({"repo": "example/widgets", "pr": True, "key": "pr"}, 400, "BODY"),
+        ({"repo": "example/widgets", "pr": 12.0, "key": "pr"}, 400, "BODY"),
+        ({"repo": None, "pr": 12, "key": "pr"}, 400, "BODY"),
+        ({"repo": "example/widgets", "pr": 12, "key": "Not A Key"}, 400, "NOT_HANDED"),
+        ({"repo": "example/widgets", "pr": 0, "key": "pr"}, 400, "NOT_HANDED"),
+        ({"repo": "", "pr": 12, "key": "pr"}, 400, "NOT_HANDED"),
+        ({"repo": "example/widgets", "pr": -12, "key": "pr"}, 400, "NOT_HANDED"),
+        ({"repo": "example/widgets", "pr": 10**8, "key": "pr"}, 400, "NOT_HANDED"),
+        ({"repo": "not a repo", "pr": 12, "key": "pr"}, 400, "NOT_HANDED"),
+        ({"repo": "example/gadgets", "pr": 7, "key": "pr"}, 404, "NOT_LISTED"),  # merged
+        ({"repo": "example/nowhere", "pr": 12, "key": "pr"}, 404, "NOT_LISTED"),
+        ({"repo": "example/widgets", "pr": 12, "key": "rec-1"}, 404, "NOT_LISTED"),
+        ({"repo": "example/garden", "pr": 40, "key": "rec-9"}, 404, "NOT_LISTED"),
+        ({"repo": "example/garden", "pr": 40, "key": "rec"}, 404, "NOT_LISTED"),
+        ({"repo": "", "pr": 0, "key": "shop-plan"}, 404, "NOT_LISTED"),
+    ],
+)
+def test_a_delegation_the_pages_do_not_offer_is_refused_and_changes_nothing(
+    recs, body, status, error
+):
+    client, db = recs
+    seed(db)
+    stored(db)
+    before = db.all("SELECT * FROM delegations ORDER BY repo, pr, key")
+    kw = {"json": body} if not isinstance(body, bytes) else {"content": body}
+    got = client.post("/api/v1/delegate", headers={"content-type": "application/json"}, **kw)
+    assert (got.status_code, got.json()) == (status, {"error": getattr(web, error)})
+    assert db.all("SELECT * FROM delegations ORDER BY repo, pr, key") == before
+
+
+def test_a_refusal_is_the_recorded_one(recs):
+    client, db = recs
+    seed(db)
+    got = client.post("/api/v1/delegate", json={"repo": "example/nowhere", "pr": 1, "key": "pr"})
+    assert (got.status_code, got.json()) == (404, fixture("delegate_refused.json"))
+
+
+def test_what_the_loop_reads_is_unchanged(made):
+    client, db = made
+    seed(db)
+    when = ago(hours=2, minutes=30).isoformat()
+    assert client.get("/delegations").content == (
+        f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"}}]'.encode()
+    )
