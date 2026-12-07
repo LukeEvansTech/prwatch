@@ -1,6 +1,7 @@
 """Who may reach the pages: known host names only, and a write only from our own pages or a
 client that sends no browser headers (curl). Every name here is made up."""
 
+import json
 import logging
 import os
 import time
@@ -109,3 +110,18 @@ def _wait(started):
         if started:
             return
         time.sleep(0.02)
+
+
+@pytest.mark.parametrize("headers", CROSS + [{}], ids=["origin", "fetch-site", "null", "phone"])
+def test_the_phone_delegate_refuses_another_site_and_takes_a_client_with_no_browser_headers(
+    guarded, headers
+):
+    app, db, _ = guarded
+    db.run(
+        "INSERT INTO passes VALUES ('p', '2026-01-01T00:00:00Z', ?)",
+        json.dumps({"needs_you": [{"title": "Plan", "key": "shop-plan"}]}),
+    )
+    body = {"repo": "", "pr": 0, "key": "shop-plan"}
+    got = TestClient(app, base_url=OURS).post("/api/v1/delegate", json=body, headers=headers)
+    assert got.status_code == (200 if not headers else 403)
+    assert delegated(db) == (0 if headers else 1)

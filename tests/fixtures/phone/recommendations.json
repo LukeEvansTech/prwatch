@@ -37,7 +37,14 @@
       ],
       "issue_url": "https://github.com/example/garden/issues/40",
       "raised_text": "example/garden#40, raised 7 h ago",
-      "delegated_text": null
+      "delegated_text": null,
+      "delegate": {
+        "repo": "example/garden",
+        "pr": 40,
+        "key": "rec-1",
+        "label": "Delegate to the loop",
+        "delegated_text": null
+      }
     },
     {
       "id": "example/garden/40/2",
@@ -48,7 +55,14 @@
       "sources": [],
       "issue_url": "https://github.com/example/garden/issues/40",
       "raised_text": "example/garden#40, raised 7 h ago",
-      "delegated_text": "Delegated 2 h ago"
+      "delegated_text": "Delegated 2 h ago",
+      "delegate": {
+        "repo": "example/garden",
+        "pr": 40,
+        "key": "rec-2",
+        "label": "Delegate again",
+        "delegated_text": "Delegated 2 h ago"
+      }
     }
   ],
   "waiting": [

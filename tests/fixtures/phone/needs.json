@@ -14,14 +14,22 @@
           "primary": true
         }
       ],
-      "command": "gh pr merge 12 -R example/widgets --squash"
+      "command": "gh pr merge 12 -R example/widgets --squash",
+      "delegate": {
+        "repo": "example/widgets",
+        "pr": 12,
+        "key": "pr",
+        "label": "Delegate again",
+        "delegated_text": "Delegated 2 h ago"
+      }
     },
     {
       "title": "A run waits for approval",
       "why": "<b>x</b>",
       "url": null,
       "actions": [],
-      "command": ""
+      "command": "",
+      "delegate": null
     }
   ],
   "majors": [

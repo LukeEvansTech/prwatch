@@ -11,6 +11,7 @@ import json
 import re
 import threading
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -93,6 +94,13 @@ PULL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
 )
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
+# The Delegate button's words, on the pages and the phone alike.
+DELEGATE = "Delegate to the loop"
+DELEGATE_AGAIN = "Delegate again"
+DELEGATED = "Delegated to the loop."
+NOT_HANDED = "That is not something the loop can be handed."
+NOT_LISTED = "That is not listed for the loop to take."
+BODY = "Send an object with repo, pr and key, and nothing else."
 
 
 def github_url(value: object) -> str:
@@ -142,6 +150,59 @@ def target(item: dict) -> dict | None:
     if not KEY.fullmatch(key):
         key = "pr" if repo else ""
     return {"repo": repo, "pr": pr, "key": key} if key else None
+
+
+def pr_target(row) -> dict | None:
+    """What the Delegate button sends for a pull request: an open one only."""
+    if not row or row["state"] != "open":
+        return None
+    return {"repo": row["repo"], "pr": row["number"], "key": "pr"}
+
+
+def rec_target(i: dict, d: dict | None = None) -> dict:
+    """What the Delegate button sends for a survey's decision: section n of the issue, or the
+    whole issue ("rec") when it has no numbered sections."""
+    return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
+
+
+def button(t: dict | None, delegated: dict) -> dict | None:
+    """The Delegate button for a target, as the pages draw it and the phone shows it: the
+    target, the button's label and when it was last pressed. None where there is no button.
+    The button stays after a press: a later pass can hand the same item back for a new reason."""
+    if not t:
+        return None
+    when = delegated.get((t["repo"].lower(), t["pr"], t["key"]))
+    label = DELEGATE_AGAIN if when else DELEGATE
+    return {**t, "label": label, "delegated_text": delegated_text(when), "when": when}
+
+
+def button_json(b: dict | None) -> dict | None:
+    return b and {k: v for k, v in b.items() if k != "when"}
+
+
+def handed(repo: str, number: str, key: str) -> tuple[str, int, str]:
+    """A delegation's parts, refused (400) unless they have a shape a delegation can take: a
+    need's key alone, or a key with a repository and a pull request or issue number."""
+    if (
+        not KEY.fullmatch(key)
+        or (repo and not REPO.fullmatch(repo))
+        or not re.fullmatch(r"\d{1,7}", number)
+        or bool(repo) != (int(number) > 0)
+    ):
+        raise HTTPException(400, NOT_HANDED)
+    return repo, int(number), key
+
+
+def hand_over(db: DB, repo: str, number: int, key: str) -> str:
+    """Record that an item is the loop's to finish; pressing again moves its time. Returns the
+    time recorded."""
+    repo = db.get("renames", {}).get(repo.lower(), repo)  # an old report's name for it
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    with db.tx() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
+        )
+    return now
 
 
 def whose(pr) -> str:
@@ -376,6 +437,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         whose=whose,
         action_word=action_word,
         target=target,
+        pr_target=pr_target,
+        rec_target=rec_target,
+        button=button,
         source_words=source_words,
         said=said,
         label_word=label_word,
@@ -592,7 +656,6 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                     "recs",
                     i=i,
                     d=found[0],
-                    key=f"rec-{n}" if n else "rec",
                     back=f"/recommendations/{i['repo']}/{number}/{n}",
                     delegated=delegated(),
                 )
@@ -603,26 +666,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     @app.post("/delegate")
     async def delegate(request: Request):
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
-        repo, key, back = form.get("repo", ""), form.get("key", ""), form.get("back", "/")
-        number = form.get("pr", "0")
-        if (
-            not KEY.fullmatch(key)
-            or (repo and not REPO.fullmatch(repo))
-            or not re.fullmatch(r"\d{1,7}", number)
-            or bool(repo) != (int(number) > 0)
-        ):
-            raise HTTPException(400, "That is not something the loop can be handed.")
-        repo = db.get("renames", {}).get(repo.lower(), repo)  # an old report's name for it
-        with db.tx() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)",
-                (
-                    repo,
-                    int(number),
-                    key,
-                    dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
-                ),
-            )
+        back = form.get("back", "/")
+        hand_over(db, *handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", "")))
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
@@ -668,20 +713,24 @@ def links(item: dict) -> list[dict]:
     ]
 
 
-def report_json(report: dict) -> dict:
-    """What the Needs you page shows of a report: the headline, the needs and the majors."""
+def report_json(report: dict, delegated: dict | None = None) -> dict:
+    """What the Needs you page shows of a report: the headline, the needs and the majors. With
+    ``delegated``, each need's Delegate button too (a newsletter has none)."""
+    needs = []
+    for n in report.get("needs_you") or []:
+        need: dict = {
+            "title": str(n.get("title") or ""),
+            "why": str(n.get("why") or ""),
+            "url": github_url(n.get("url")) or None,
+            "actions": links(n),
+            "command": str(n.get("command") or ""),
+        }
+        if delegated is not None:
+            need["delegate"] = button_json(button(target(n), delegated))
+        needs.append(need)
     return {
         "headline": report.get("headline") or "",
-        "needs_you": [
-            {
-                "title": str(n.get("title") or ""),
-                "why": str(n.get("why") or ""),
-                "url": github_url(n.get("url")) or None,
-                "actions": links(n),
-                "command": str(n.get("command") or ""),
-            }
-            for n in report.get("needs_you") or []
-        ],
+        "needs_you": needs,
         "majors": [
             {
                 "repo": str(m.get("repo") or ""),
@@ -703,7 +752,8 @@ def report_json(report: dict) -> dict:
 
 
 def phone(app: FastAPI, db: DB, s: Settings) -> None:
-    """The read-only JSON the phone app reads, the same queries as the pages."""
+    """The JSON the phone app reads, the same queries as the pages, and its one write: the
+    Delegate button, through the same checks and write as the page's."""
     api.mount(
         app,
         name="prwatch",
@@ -717,12 +767,17 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
     @app.get("/api/v1/needs")
     def needs_json() -> dict:
         report, at = latest_report(db)
-        return {"published": bool(report), "as_of": api.iso(parse_time(at)), **report_json(report)}
+        return {
+            "published": bool(report),
+            "as_of": api.iso(parse_time(at)),
+            **report_json(report, app.state.delegated()),
+        }
 
     @app.get("/api/v1/pulls")
     def pulls_json(request: Request) -> dict:
         n = api.page_number(request)
         rows = open_prs(db)
+        when = app.state.delegated()
         return api.paged(
             [
                 {
@@ -740,6 +795,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                     "created_at": api.iso(parse_time(r["created"])),
                     "url": github_url(r["url"]) or None,
                     "last_action": r["last_action"] or "",
+                    "delegate": button_json(button(pr_target(r), when)),
                 }
                 for r in rows[(n - 1) * api.PER_PAGE : n * api.PER_PAGE]
             ],
@@ -824,7 +880,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         decided = []
         for i in recs["waiting"]:
             for d in i["decisions"] or [whole_issue(i)]:
-                key = f"rec-{d['n']}" if d["n"] else "rec"
+                b = cast(dict, button(rec_target(i, d), when))  # a decision always has one
                 decided.append(
                     {
                         "id": f"{i['repo']}/{i['number']}/{d['n']}",
@@ -835,9 +891,8 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                         "sources": [source_words(x) for x in d["sources"]],
                         "issue_url": github_url(i["url"]) or None,
                         "raised_text": raised(i),
-                        "delegated_text": delegated_text(
-                            when.get((i["repo"].lower(), i["number"], key))
-                        ),
+                        "delegated_text": b["delegated_text"],
+                        "delegate": button_json(b),
                     }
                 )
         done = []
@@ -878,6 +933,36 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             "processed": done,
             "empty_text": recs["empty_text"],
         }
+
+    def delegable() -> set:
+        """Every item a page now draws the Delegate button for."""
+        report, _ = latest_report(db)
+        found = [target(n) for n in report.get("needs_you") or []]
+        found += [pr_target(r) for r in open_prs(db)]
+        for i in recommendations(db, bool(s.recommend))["waiting"]:
+            found += [rec_target(i, d) for d in i["decisions"] or [None]]
+        return {(t["repo"].lower(), t["pr"], t["key"]) for t in found if t}
+
+    @app.post("/api/v1/delegate")
+    async def delegate_json(request: Request) -> dict:
+        """The page's Delegate button, for an item the pages list now."""
+        try:
+            body = json.loads(await request.body())
+        except ValueError as exc:
+            raise api.Problem(400, BODY) from exc
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"repo", "pr", "key"}
+            or not isinstance(body["repo"], str)
+            or not isinstance(body["key"], str)
+            or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
+        ):
+            raise api.Problem(400, BODY)
+        repo, number, key = handed(body["repo"], str(body["pr"]), body["key"])
+        if (repo.lower(), number, key) not in delegable():
+            raise api.Problem(404, NOT_LISTED)
+        when = hand_over(db, repo, number, key)
+        return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
     @app.get("/api/v1/lessons")
     def lessons_json() -> dict:
