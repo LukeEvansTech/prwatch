@@ -42,7 +42,7 @@ markupsafe==3.0.4
     # via jinja2
 oauthlib==4.0.1
     # via requests-oauthlib
-opentelemetry-api==1.45.3
+opentelemetry-api==1.46.1
     # via fastapi
 pillow==13.0.0
     # via fieldkit
