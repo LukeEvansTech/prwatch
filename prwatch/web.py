@@ -11,6 +11,7 @@ import json
 import re
 import threading
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -198,7 +199,9 @@ def hand_over(db: DB, repo: str, number: int, key: str) -> str:
     repo = db.get("renames", {}).get(repo.lower(), repo)  # an old report's name for it
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     with db.tx() as c:
-        c.execute("INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now))
+        c.execute(
+            "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
+        )
     return now
 
 
@@ -715,7 +718,7 @@ def report_json(report: dict, delegated: dict | None = None) -> dict:
     ``delegated``, each need's Delegate button too (a newsletter has none)."""
     needs = []
     for n in report.get("needs_you") or []:
-        need = {
+        need: dict = {
             "title": str(n.get("title") or ""),
             "why": str(n.get("why") or ""),
             "url": github_url(n.get("url")) or None,
@@ -877,7 +880,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         decided = []
         for i in recs["waiting"]:
             for d in i["decisions"] or [whole_issue(i)]:
-                b = button(rec_target(i, d), when)
+                b = cast(dict, button(rec_target(i, d), when))  # a decision always has one
                 decided.append(
                     {
                         "id": f"{i['repo']}/{i['number']}/{d['n']}",

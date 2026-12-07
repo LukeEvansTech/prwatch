@@ -425,12 +425,13 @@ def test_the_phone_sends_the_button_the_page_draws(recs):
     seed(db)
     stored(db)
     page = client.get("/").text
-    assert '>Delegate again</button>' in page and "Delegated 2 h ago" in page
+    assert ">Delegate again</button>" in page and "Delegated 2 h ago" in page
     got = client.get("/api/v1/needs").json()["needs_you"]
     assert got[0]["delegate"]["label"] == "Delegate again" and got[1]["delegate"] is None
-    assert f'>{fixture("pulls.json")["items"][0]["delegate"]["label"]}</button>' in client.get(
-        "/pr/example/widgets/9"
-    ).text
+    assert (
+        f'>{fixture("pulls.json")["items"][0]["delegate"]["label"]}</button>'
+        in client.get("/pr/example/widgets/9").text
+    )
     assert "Delegate" not in client.get("/pr/example/gadgets/7").text  # merged: no button
 
 
