@@ -3,7 +3,7 @@
 {% block main %}
 {{ fkp.page_head(d["title"], level=1, sub=i["repo"] ~ "#" ~ i["number"] ~ (", decision " ~ d["n"] if d["n"] else "")) }}
 <p class="row">
-  {{ fkp.badge("Needs your decision", "warn") }}
+  {% if d["done"] %}{{ fkp.badge(DONE, "ok", d["done"] | local) }}{% else %}{{ fkp.badge("Needs your decision", "warn") }}{% endif %}
   <span class="muted">raised {{ fkp.when(i["created"], relative=True) }} by the survey</span>
 </p>
 {% if d["sources"] %}
@@ -19,7 +19,8 @@
 <section class="panel pad">
   {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label | label_word }}</b> {% endif %}{{ text }}</p>{% endfor %}
 </section>
-{{ m.delegate(i | rec_target(d) | button(delegated, replies), back) }}
+{% if not d["done"] %}{{ m.delegate(i | rec_target(d) | button(delegated, replies), back) }}{% endif %}
+{% if d["n"] %}{{ m.settle(i, d, back) }}{% endif %}
 <div class="acts wrap">
   {% if i["url"] | github_url %}<a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a>{% endif %}
   <a class="btn" href="/recommendations">All recommendations</a>

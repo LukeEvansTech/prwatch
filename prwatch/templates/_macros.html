@@ -75,3 +75,15 @@
   {% endfor %}
 </section>
 {% endmacro %}
+
+{# Marks one decision of a survey's issue done, or puts it back. #}
+{% macro settle(i, d, back) %}
+<form method="post" action="/recommendations/done" class="row">
+  <input type="hidden" name="repo" value="{{ i['repo'] }}">
+  <input type="hidden" name="pr" value="{{ i['number'] }}">
+  <input type="hidden" name="n" value="{{ d['n'] }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}
+  <button class="btn" type="submit" aria-label="{{ PUT_BACK if d['done'] else 'Mark done' }}: {{ d['title'] }}">{{ PUT_BACK if d["done"] else DONE }}</button>
+</form>
+{% endmacro %}

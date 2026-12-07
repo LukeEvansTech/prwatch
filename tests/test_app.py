@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from fieldkit import net, runs
 from fieldkit.pages import ago
-from prwatch import config, github, sweep, web
+from prwatch import config, github, recs, sweep, web
 from prwatch.db import open_db
 from prwatch.web import create_app, github_url, lesson_blocks
 
@@ -663,7 +663,7 @@ EXAMPLE = (
 
 
 def test_sources_are_the_upstream_commits_and_pull_requests_a_text_links_to():
-    assert web.sources(EXAMPLE) == [
+    assert recs.sources(EXAMPLE) == [
         {
             "creator": "onedr0p",
             "repo": "onedr0p/home-ops",
@@ -677,7 +677,7 @@ def test_sources_are_the_upstream_commits_and_pull_requests_a_text_links_to():
         "[a 3f3f4a2](https://github.com/a/x/commit/3f3f4a2) deploys `miru` and"
         " [b](https://github.com/b/y/pull/42), [again](https://github.com/b/y/pull/42)."
     )
-    assert [(s["repo"], s["id"], s["subject"]) for s in web.sources(several)] == [
+    assert [(s["repo"], s["id"], s["subject"]) for s in recs.sources(several)] == [
         ("a/x", "3f3f4a2", ""),  # backticks not straight after the link are no subject
         ("b/y", "#42", ""),
     ]
@@ -695,8 +695,8 @@ def test_sources_are_the_upstream_commits_and_pull_requests_a_text_links_to():
         "https://github.com/a/b/commit/3f3f4a2",
         "nothing linked here",
     ):
-        assert not web.sources(ignored), ignored
-    assert not web.sources("[x](https://github.com/Me/Shop/pull/4)", own="me/shop")
+        assert not recs.sources(ignored), ignored
+    assert not recs.sources("[x](https://github.com/Me/Shop/pull/4)", own="me/shop")
 
 
 def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, monkeypatch):

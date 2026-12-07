@@ -44,6 +44,12 @@
         "key": "rec-1",
         "label": "Delegate to the loop",
         "delegated_text": null
+      },
+      "done": {
+        "repo": "example/garden",
+        "pr": 40,
+        "n": 1,
+        "label": "Done"
       }
     },
     {
@@ -62,6 +68,12 @@
         "key": "rec-2",
         "label": "Delegate again",
         "delegated_text": "Delegated 2 h ago"
+      },
+      "done": {
+        "repo": "example/garden",
+        "pr": 40,
+        "n": 2,
+        "label": "Done"
       }
     }
   ],
