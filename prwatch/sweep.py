@@ -8,8 +8,8 @@ merged or closed only when GitHub itself said so.
 from __future__ import annotations
 
 import json
-import re
 import logging
+import re
 import time
 from typing import Callable
 
