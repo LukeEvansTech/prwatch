@@ -742,3 +742,21 @@ def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, mon
     assert "<script>" not in hostile and "&lt;script&gt;no&lt;/script&gt;" in hostile
     assert "<b>x</b>" not in hostile and "<i>" not in hostile
     assert "<dt>Source</dt>" not in client.get(f"/recommendations/{OWNER}/shop/5/3").text
+
+
+def test_a_pass_that_finds_a_decision_already_done_settles_it_once(env, monkeypatch):
+    s, db, state = env
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    s = config.load()
+    monkeypatch.setattr(sweep.github, "marked", lambda *a: [marked_item("issue", 5, "open", BODY)])
+    done = {"repo": f"{OWNER}/shop", "pr": 5, "action": "done", "why": "rec-2 done: on main"}
+    left = {"repo": f"{OWNER}/shop", "pr": 5, "action": "left", "why": "rec-1 not built"}
+    state["passes"] = [record(actions=[done, left])]
+    sweep.run(db, s)
+    assert web.recommendations(db)["count"] == 1
+    assert [i["title"] for i in web.recommendations(db)["done"]] == ["Swap the history app"]
+
+    # Put back by hand, it stays back when the same pass is read again.
+    db.run("DELETE FROM settled")
+    sweep.run(db, s)
+    assert web.recommendations(db)["count"] == 2

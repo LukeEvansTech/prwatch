@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS delegations (
     time TEXT NOT NULL,
     PRIMARY KEY (repo, pr, key)
 );
--- Sections of an open survey issue marked done on the Recommendations pages.
+-- Sections of an open survey issue marked done: on the Recommendations pages, or by a pass
+-- that found one already in place (action "done", reason "rec-<n> ...").
 CREATE TABLE IF NOT EXISTS settled (
     repo TEXT NOT NULL COLLATE NOCASE,
     pr INTEGER NOT NULL,

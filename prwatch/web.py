@@ -59,16 +59,19 @@ ACTIONS = (
     "rolled-back",
     "handed-over",
     "left",
+    "done",
     "lesson",
 )
 # How a word is shown, and its tone (ok, warn, bad or none), on the pages and the phone alike.
 ACTION_WORDS = {
+    "done": "Found done",
     "handed-over": "Handed to you",
     "rebase": "Rebase asked",
     "reran": "Checks rerun",
     "rolled-back": "Rolled back",
 }
 ACTION_TONES = {
+    "done": "ok",
     "merged": "ok",
     "fixed": "warn",
     "reran": "warn",
