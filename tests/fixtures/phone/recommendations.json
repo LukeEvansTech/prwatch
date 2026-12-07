@@ -44,6 +44,13 @@
         "key": "rec-1",
         "label": "Delegate to the loop",
         "delegated_text": null
+      },
+      "answer_text": null,
+      "done": {
+        "repo": "example/garden",
+        "pr": 40,
+        "n": 1,
+        "label": "Done"
       }
     },
     {
@@ -51,7 +58,9 @@
       "title": "Swap the clock app",
       "what": "Replaces one app with another.",
       "blocks": null,
-      "paragraphs": ["What it does. Replaces one app with another."],
+      "paragraphs": [
+        "What it does. Replaces one app with another."
+      ],
       "sources": [],
       "issue_url": "https://github.com/example/garden/issues/40",
       "raised_text": "example/garden#40, raised 7 h ago",
@@ -62,6 +71,13 @@
         "key": "rec-2",
         "label": "Delegate again",
         "delegated_text": "Delegated 2 h ago"
+      },
+      "answer_text": null,
+      "done": {
+        "repo": "example/garden",
+        "pr": 40,
+        "n": 2,
+        "label": "Done"
       }
     }
   ],

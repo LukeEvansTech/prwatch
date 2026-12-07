@@ -505,3 +505,61 @@ def test_what_the_loop_reads_is_unchanged(made):
     assert client.get("/delegations").content == (
         f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"}}]'.encode()
     )
+
+
+def test_a_decision_shows_the_loops_answer_and_can_be_marked_done(recs):
+    client, db = recs
+    stored(db)
+    waiting = "The loop takes it on its next pass."
+    assert waiting in client.get("/recommendations").text
+    db.run(
+        "INSERT INTO actions (pass_id, idx, time, repo, pr, action, why) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "p9",
+        0,
+        ago(hours=1, minutes=30).isoformat(),
+        "example/garden",
+        40,
+        "left",
+        "rec-2 not built: needs a newer node",
+    )
+    got = client.get("/api/v1/recommendations").json()["decisions"]
+    assert [d["answer_text"] for d in got] == [
+        None,
+        "The loop answered 1 h ago: not built: needs a newer node",
+    ]
+    page = client.get("/recommendations").text
+    assert got[1]["answer_text"] in page and waiting not in page  # answered since the press
+
+    done = got[0]["done"]
+    assert done == {"repo": "example/garden", "pr": 40, "n": 1, "label": "Done"}
+    for bad in ({**done, "n": 3}, {**done, "pr": 30}, {**done, "n": 0}):
+        del bad["label"]
+        assert client.post("/api/v1/recommendations/done", json=bad).status_code == 404
+    assert client.post("/api/v1/recommendations/done", json=done).status_code == 400
+    del done["label"]
+    assert client.post("/api/v1/recommendations/done", json=done).json() == {
+        "message": "Marked done."
+    }
+    got = client.get("/api/v1/recommendations").json()
+    assert [d["id"] for d in got["decisions"]] == ["example/garden/40/2"]
+    assert got["decisions_text"] == "1 decision"
+    assert (got["processed"][0]["id"], got["processed"][0]["outcome"]) == (
+        "example/garden/40/1",
+        "Done",
+    )
+    assert (
+        client.post(
+            "/api/v1/delegate", json={"repo": "example/garden", "pr": 40, "key": "rec-1"}
+        ).status_code
+        == 404
+    )
+    assert "Quiet the resolver logs</a></b>" not in client.get("/recommendations").text
+
+    # Its own page still opens, and puts it back.
+    one = client.get("/recommendations/example/garden/40/1").text
+    assert "Put back" in one and 'name="key" value="rec-1"' not in one
+    form = {"repo": "example/garden", "pr": "40", "n": "1", "undo": "1", "back": "/recommendations"}
+    assert (
+        client.post("/recommendations/done", data=form, follow_redirects=False).status_code == 303
+    )
+    assert len(client.get("/api/v1/recommendations").json()["decisions"]) == 2

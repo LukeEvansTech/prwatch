@@ -22,7 +22,7 @@
 
 {# The Delegate button for one item, and when it was last pressed. b is the item's button,
    from the button filter (none where there is no button). #}
-{% macro delegate(b, back) %}
+{% macro delegate(b, back, waiting=true) %}
 {% if b %}
 <form method="post" action="/delegate" class="row">
   <input type="hidden" name="repo" value="{{ b['repo'] }}">
@@ -30,7 +30,7 @@
   <input type="hidden" name="key" value="{{ b['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["when"] %}
-  {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} <span class="muted">The loop takes it on its next pass.</span>
+  {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }}{% if waiting %} <span class="muted">The loop takes it on its next pass.</span>{% endif %}
   <button class="btn" type="submit">{{ b["label"] }}</button>
   {% else %}
   <button class="btn" type="submit"{% if b["repo"] %} aria-label="Delegate {{ b['repo'] }}#{{ b['pr'] }} to the loop"{% endif %}>{{ b["label"] }}</button>
@@ -74,4 +74,17 @@
   {{ fkp.empty("No majors") }}
   {% endfor %}
 </section>
+{% endmacro %}
+
+
+{# Marks one decision of a survey's issue done, or puts it back. #}
+{% macro settle(i, d, back) %}
+<form method="post" action="/recommendations/done" class="row">
+  <input type="hidden" name="repo" value="{{ i['repo'] }}">
+  <input type="hidden" name="pr" value="{{ i['number'] }}">
+  <input type="hidden" name="n" value="{{ d['n'] }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}
+  <button class="btn" type="submit" aria-label="{{ PUT_BACK if d['done'] else 'Mark done' }}: {{ d['title'] }}">{{ PUT_BACK if d["done"] else DONE }}</button>
+</form>
 {% endmacro %}

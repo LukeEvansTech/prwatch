@@ -9,7 +9,7 @@
 <section class="panel">
   {{ fkp.panel_head(DECISIONS_TITLE, count=recs["count_text"]) }}
   {% for i in recs["waiting"] %}
-  {% for d in i["decisions"] %}
+  {% for d in i["decisions"] if not d["done"] %}
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ d['n'] }}">{{ d["title"] }}</a></b>
@@ -18,10 +18,12 @@
       {% if d | said(BLOCKS) %}<p><b>{{ BLOCKS | label_word }}</b> {{ d | said(BLOCKS) }}</p>{% endif %}
       <p class="muted" title="{{ i['created'] | local }}">{{ i | raised }}</p>
       {% if i["url"] | github_url %}<div class="acts wrap"><a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a></div>{% endif %}
-      {{ m.delegate(i | rec_target(d) | button(delegated), "/recommendations") }}
+      {% if d["answer"] %}<p title="{{ d['answer']['time'] | local }}">{{ d | answer_text }}</p>{% endif %}
+      {% set b = i | rec_target(d) | button(delegated) %}{{ m.delegate(b, "/recommendations", b | waits(d)) }}
+      {{ m.settle(i, d, "/recommendations") }}
     </div>
   </div>
-  {% else %}
+  {% else %}{% if not i["decisions"] %}
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/0">{{ i["title"] }}</a></b>
@@ -29,7 +31,7 @@
       {{ m.delegate(i | rec_target | button(delegated), "/recommendations") }}
     </div>
   </div>
-  {% endfor %}
+  {% endif %}{% endfor %}
   {% else %}
   {{ fkp.empty(recs["empty_text"]) }}
   {% endfor %}
@@ -56,7 +58,7 @@
     <tbody>
       {% for i in recs["done"] %}
       <tr>
-        <td>{% if i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}
+        <td>{% if i["kind"] == "decision" %}<a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ i['n'] }}">{{ i["title"] }}</a>{% elif i["url"] | github_url %}<a href="{{ i['url'] | github_url }}">{{ i["title"] }}</a>{% else %}{{ i["title"] }}{% endif %}
           <small>{{ i["repo"] }}#{{ i["number"] }}</small></td>
         {% set word, tone = i | outcome %}<td data-label="Outcome">{{ fkp.badge(word, tone) }}</td>
         <td data-label="Raised">{{ fkp.when(i["created"]) }}</td>
