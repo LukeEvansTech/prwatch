@@ -165,15 +165,34 @@ def rec_target(i: dict, d: dict | None = None) -> dict:
     return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
 
 
-def button(t: dict | None, delegated: dict) -> dict | None:
+def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict | None:
     """The Delegate button for a target, as the pages draw it and the phone shows it: the
     target, the button's label and when it was last pressed. None where there is no button.
-    The button stays after a press: a later pass can hand the same item back for a new reason."""
+    The button stays after a press: a later pass can hand the same item back for a new reason.
+    A reply is what the loop said back about the item in a pass after the press."""
     if not t:
         return None
-    when = delegated.get((t["repo"].lower(), t["pr"], t["key"]))
+    k = (t["repo"].lower(), t["pr"], t["key"])
+    when = delegated.get(k)
     label = DELEGATE_AGAIN if when else DELEGATE
-    return {**t, "label": label, "delegated_text": delegated_text(when), "when": when}
+    b = {**t, "label": label, "delegated_text": delegated_text(when), "when": when}
+    reply = (replies or {}).get(k)
+    if when and reply and (later := parse_time(reply[1])) and later > (parse_time(when) or later):
+        b["reply"] = reply[0]
+    return b
+
+
+def loop_replies(report: dict, time: str) -> dict:
+    """The last pass's needs entries keyed rec-<issue>[-<n>], as (why, pass time) by the
+    target the Delegate button sends for that recommendation."""
+    out = {}
+    for n in report.get("needs_you") or []:
+        m = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", str(n.get("key") or ""))
+        repo = str(n.get("repo") or "")
+        if m and REPO.fullmatch(repo) and n.get("why"):
+            key = f"rec-{m[2]}" if m[2] else "rec"
+            out[(repo.lower(), int(m[1]), key)] = (str(n["why"]), time)
+    return out
 
 
 def button_json(b: dict | None) -> dict | None:
@@ -638,6 +657,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "recs",
             recs=recommendations(db, bool(s.recommend)),
             delegated=delegated(),
+            replies=loop_replies(*latest_report(db)),
         )
 
     @app.get("/recommendations/{owner}/{name}/{number}/{n}", response_class=HTMLResponse)
@@ -658,6 +678,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                     d=found[0],
                     back=f"/recommendations/{i['repo']}/{number}/{n}",
                     delegated=delegated(),
+                    replies=loop_replies(*latest_report(db)),
                 )
         raise pages.not_found(
             "Recommendation not found", "Open Recommendations", "/recommendations"
@@ -877,10 +898,11 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
     def recommendations_json() -> dict:
         recs = recommendations(db, bool(s.recommend))
         when = app.state.delegated()
+        replies = loop_replies(*latest_report(db))
         decided = []
         for i in recs["waiting"]:
             for d in i["decisions"] or [whole_issue(i)]:
-                b = cast(dict, button(rec_target(i, d), when))  # a decision always has one
+                b = cast(dict, button(rec_target(i, d), when, replies))  # a decision always has one
                 decided.append(
                     {
                         "id": f"{i['repo']}/{i['number']}/{d['n']}",

@@ -505,3 +505,29 @@ def test_what_the_loop_reads_is_unchanged(made):
     assert client.get("/delegations").content == (
         f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"}}]'.encode()
     )
+
+
+def test_a_delegated_recommendation_shows_the_loops_reply(recs):
+    client, db = recs
+    stored(db)
+    need = {"key": "rec-40-2", "repo": "example/garden", "title": "t", "why": "Not built: X"}
+    # A pass before the press says nothing about it; one after replaces "next pass".
+    for pid, when in (("old", ago(hours=5)), ("new", ago(hours=1))):
+        db.run(
+            "INSERT INTO passes (id, time, report) VALUES (?, ?, ?)",
+            pid,
+            when.isoformat(),
+            json.dumps({"needs_you": [need] if pid == "new" else []}),
+        )
+    got = client.get("/api/v1/recommendations").json()["decisions"][1]["delegate"]
+    assert got["reply"] == "Not built: X"
+    page = client.get("/recommendations").text
+    assert "The loop replied: Not built: X" in page and "next pass" not in page
+    db.run("DELETE FROM passes WHERE id = 'new'")
+    db.run(
+        "INSERT INTO passes (id, time, report) VALUES (?, ?, ?)",
+        "stale",
+        ago(hours=4).isoformat(),
+        json.dumps({"needs_you": [need]}),
+    )
+    assert "reply" not in client.get("/api/v1/recommendations").json()["decisions"][1]["delegate"]

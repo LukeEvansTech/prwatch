@@ -30,7 +30,7 @@
   <input type="hidden" name="key" value="{{ b['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["when"] %}
-  {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} <span class="muted">The loop takes it on its next pass.</span>
+  {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} {% if b["reply"] %}<span class="muted">The loop replied: {{ b["reply"] }}</span>{% else %}<span class="muted">The loop takes it on its next pass.</span>{% endif %}
   <button class="btn" type="submit">{{ b["label"] }}</button>
   {% else %}
   <button class="btn" type="submit"{% if b["repo"] %} aria-label="Delegate {{ b['repo'] }}#{{ b['pr'] }} to the loop"{% endif %}>{{ b["label"] }}</button>
