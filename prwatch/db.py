@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS delegations (
     time TEXT NOT NULL,
     PRIMARY KEY (repo, pr, key)
 );
+-- Sections of an open survey issue marked done on the Recommendations pages.
+CREATE TABLE IF NOT EXISTS settled (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    pr INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (repo, pr, n)
+);
 -- The loop's own run records (start and finish merged), kept past the log store's retention.
 CREATE TABLE IF NOT EXISTS loop_runs (
     run TEXT PRIMARY KEY,

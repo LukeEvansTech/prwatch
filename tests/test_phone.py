@@ -531,3 +531,44 @@ def test_a_delegated_recommendation_shows_the_loops_reply(recs):
         json.dumps({"needs_you": [need]}),
     )
     assert "reply" not in client.get("/api/v1/recommendations").json()["decisions"][1]["delegate"]
+
+
+def test_a_decision_can_be_marked_done_and_a_declined_one_says_why(recs):
+    client, db = recs
+    stored(db)
+    waiting = "The loop takes it on its next pass."
+    assert waiting in client.get("/recommendations").text
+    # A pass that declines a recommendation without raising a need says so in its action.
+    act(db, 0, ago(hours=1).isoformat(), "example/garden", 40, "left", "rec-2 not built: old node")
+    got = client.get("/api/v1/recommendations").json()["decisions"]
+    assert (
+        got[1]["delegate"]["reply"] == "not built: old node" and "reply" not in got[0]["delegate"]
+    )
+    page = client.get("/recommendations").text
+    assert "The loop replied: not built: old node" in page and waiting not in page
+
+    done = got[0]["done"]
+    assert done == {"repo": "example/garden", "pr": 40, "n": 1, "label": "Done"}
+    assert client.post("/api/v1/recommendations/done", json=done).status_code == 400  # label
+    del done["label"]
+    for bad in ({**done, "n": 3}, {**done, "pr": 30}, {**done, "n": 0}):
+        assert client.post("/api/v1/recommendations/done", json=bad).status_code == 404
+    sent = client.post("/api/v1/recommendations/done", json=done)
+    assert sent.json() == {"message": "Marked done."}
+    got = client.get("/api/v1/recommendations").json()
+    assert [d["id"] for d in got["decisions"]] == ["example/garden/40/2"]
+    assert got["decisions_text"] == "1 decision"
+    first = got["processed"][0]
+    assert (first["id"], first["outcome"]) == ("example/garden/40/1", "Done")
+    again = {"repo": "example/garden", "pr": 40, "key": "rec-1"}
+    assert client.post("/api/v1/delegate", json=again).status_code == 404
+    assert "Quiet the resolver logs</a></b>" not in client.get("/recommendations").text
+
+    # Its own page still opens, and puts it back.
+    one = client.get("/recommendations/example/garden/40/1").text
+    assert "Put back" in one and 'name="key" value="rec-1"' not in one
+    form = {"repo": "example/garden", "pr": "40", "n": "1", "undo": "1", "back": "/recommendations"}
+    assert (
+        client.post("/recommendations/done", data=form, follow_redirects=False).status_code == 303
+    )
+    assert len(client.get("/api/v1/recommendations").json()["decisions"]) == 2

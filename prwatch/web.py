@@ -23,9 +23,31 @@ from fieldkit.db import DB
 from . import sweep
 from .config import BOTS, PREFIXES, Settings
 from .db import open_db
+from .recs import (
+    BLOCKS,
+    DECISIONS_TITLE,
+    DONE,
+    DONE_BODY,
+    MARKED,
+    NOT_A_DECISION,
+    PAGE,
+    PROCESSED_TITLE,
+    PUT_BACK,
+    STATE_TONES,
+    WAITING_TITLE,
+    WHAT,
+    delegated_text,
+    done_json,
+    label_word,
+    outcome,
+    raised,
+    recommendations,
+    said,
+    source_words,
+    whole_issue,
+)
 
 HERE = Path(__file__).parent
-PAGE = 100
 # Actions that mean a bump did not simply go through.
 TROUBLE = ("fixed", "reran", "handed-over", "closed", "rolled-back")
 ACTIONS = (
@@ -61,13 +83,7 @@ CHECK_WORDS = {
     "none": "No checks",
 }
 CHECK_TONES = {"green": "ok", "red": "bad", "pending": "warn"}
-STATE_TONES = {"merged": "ok", "closed": "warn"}
 # The Recommendations page's headings and the labels of a decision's paragraphs.
-DECISIONS_TITLE = "Needs your decision"
-WAITING_TITLE = "Recommended, waiting to merge"
-PROCESSED_TITLE = "Processed"
-WHAT = "What it does"
-BLOCKS = "What blocks it"
 # A pass of the loop: anything not listed went wrong.
 OUTCOME_TONES = {"changed": "ok", "nothing": "ok", "partial": "warn"}
 TABS = [
@@ -195,6 +211,24 @@ def loop_replies(report: dict, time: str) -> dict:
     return out
 
 
+def action_replies(db: DB) -> dict:
+    """What the loop last said in an action's reason that opens "rec-<n>", as (why, time) by the
+    Delegate button's target: a pass can decline a recommendation without raising a need."""
+    out = {}
+    for r in db.all(
+        "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
+    ):
+        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
+        if m:
+            out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
+    return out
+
+
+def replies_for(db: DB) -> dict:
+    """Every reply the loop gave about a recommendation; the last pass's needs win."""
+    return {**action_replies(db), **loop_replies(*latest_report(db))}
+
+
 def button_json(b: dict | None) -> dict | None:
     return b and {k: v for k, v in b.items() if k != "when"}
 
@@ -244,148 +278,6 @@ def lesson_blocks(text: str) -> list[tuple[str, str]]:
         elif line:
             out.append(("p", line))
     return out
-
-
-def _plain(text: str) -> str:
-    """Markdown from an issue as plain words: link text without its address, no emphasis."""
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text)).strip()
-
-
-# A markdown link, then the upstream subject if a dash and backticked words follow it.
-SOURCE_LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]*)\)(?:\s*[—–-]\s*`([^`\n]{1,200})`)?")
-UPSTREAM = re.compile(
-    r"https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/"
-    r"(?:commit/([0-9a-f]{7,40})|pull/([1-9][0-9]{0,6}))"
-)
-
-
-def sources(text: str, own: str = "") -> list[dict]:
-    """Where an idea came from: each link in the text to a commit or pull request on GitHub,
-    other than in ``own`` (the repository the text lives in). The address is built again from
-    the parts read, so nothing else in the text can become a link."""
-    out: list[dict] = []
-    for m in SOURCE_LINK.finditer(text):
-        up = UPSTREAM.fullmatch(m[1])
-        if not up or "" in (up[1].strip("."), up[2].strip(".")):  # "." and ".." are no names
-            continue
-        repo = f"{up[1]}/{up[2]}"
-        sha, pr = up[3], up[4]
-        url = f"https://github.com/{repo}/" + (f"commit/{sha}" if sha else f"pull/{pr}")
-        if repo.lower() == own.lower() or any(s["url"] == url for s in out):
-            continue
-        out.append(
-            {
-                "creator": up[1],
-                "repo": repo,
-                "id": sha[:7] if sha else f"#{pr}",
-                "url": url,
-                "subject": m[2] or "",
-            }
-        )
-    return out
-
-
-def _only_sources(para: str) -> bool:
-    """A paragraph that says nothing but its source links, their subjects and "and"."""
-    rest = SOURCE_LINK.sub(lambda m: "" if UPSTREAM.fullmatch(m[1]) else m[0], para)
-    return bool(sources(para)) and not re.sub(r"\band\b|[\s.,;:+—–-]", "", rest)
-
-
-def decisions(body: str, own: str = "") -> list[dict]:
-    """The numbered sections of a survey's issue ("## 1. Title"), one per decision: its number,
-    the title and its paragraphs as (label, text), the label being a paragraph's bold opening
-    words."""
-    parts = re.split(r"^## +(\d{1,3})\. +(.+)$", body, flags=re.M)
-    out = []
-    for n, title, text in zip(parts[1::3], parts[2::3], parts[3::3]):
-        text = re.split(r"^(?:## |---\s*$)", text, maxsplit=1, flags=re.M)[
-            0
-        ]  # what follows the list
-        paras = []
-        blocks = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
-        # A section opens with where its idea came from.
-        found = sources(blocks[0], own) if blocks else []
-        if found and _only_sources(blocks[0]):
-            blocks = blocks[1:]  # shown as its sources; the words would repeat them
-        for para in blocks:
-            m = re.match(r"\s*\*\*([^*]+?)\.?\*\*\s*(.*)", para, flags=re.S)
-            label, rest = (m.group(1), m.group(2)) if m else ("", para)
-            if _plain(rest):
-                paras.append((_plain(label), _plain(rest)))
-        out.append({"n": int(n), "title": _plain(title), "paras": paras, "sources": found})
-    return out
-
-
-def source_words(src: dict) -> dict:
-    """A source as the pages and the phone word it: one line, and its facts."""
-    lines = [("By", src["creator"]), ("Repository", src["repo"]), ("Subject", src["subject"])]
-    return {
-        "text": f"From {src['repo']} {src['id']}",
-        "url": src["url"],
-        "lines": [{"label": k, "value": v} for k, v in lines if v],
-    }
-
-
-def whole_issue(i: dict) -> dict:
-    """An issue with no numbered sections, as its one decision (number 0)."""
-    paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
-    return {"n": 0, "title": i["title"], "paras": paras, "sources": []}
-
-
-def said(d: dict, label: str) -> str | None:
-    """The first paragraph of a decision under a label (WHAT); None if none."""
-    return next((t for k, t in d["paras"] if k.lower() == label.lower()), None)
-
-
-def label_word(label: str) -> str:
-    """A paragraph's label as printed in front of it: "What it does."."""
-    return f"{label}."
-
-
-def raised(i: dict, verb: str = "raised") -> str:
-    return f"{i['repo']}#{i['number']}, {verb} {pages.ago(i['created'])}"
-
-
-def delegated_text(when: str | None) -> str | None:
-    return f"Delegated {pages.ago(when)}" if when else None
-
-
-def outcome(i: dict) -> tuple[str, str]:
-    """How a processed recommendation ended, as (word, tone)."""
-    if i["kind"] == "issue":
-        return "Decided", "plain"
-    return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
-
-
-def recommendations(db: DB, configured: bool = True) -> dict:
-    """What the survey left: decisions still open, pull requests waiting, and what is done.
-    With no survey configured, nothing: what an earlier survey left is no longer read."""
-    got = db.get("recommendations", {}) if configured else {}
-    items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
-    waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
-    for i in waiting:
-        i["decisions"] = decisions(i["body"], i["repo"])
-    for i in items:
-        if i["kind"] == "pr":
-            # None until a sweep has kept the pull request's body.
-            i["sources"] = sources(i.get("body") or "", i["repo"])
-    # An issue whose sections could not be told apart still counts as one decision.
-    count = sum(len(i["decisions"]) or 1 for i in waiting)
-    read = got.get("read", "")
-    if not configured:
-        empty = "No survey configured"
-    else:
-        empty = "Nothing to decide" if read else "Recommendations not read yet"
-    return {
-        "read": read,
-        "waiting": waiting,
-        "count": count,
-        "count_text": pages.count(count, "decision"),
-        "empty_text": empty,
-        "open": [i for i in items if i["kind"] == "pr" and i["state"] == "open"],
-        "done": [i for i in items if i["state"] != "open"][:PAGE],
-    }
 
 
 def latest_report(db: DB) -> tuple[dict, str]:
@@ -477,6 +369,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         PROCESSED_TITLE=PROCESSED_TITLE,
         WHAT=WHAT,
         BLOCKS=BLOCKS,
+        DONE=DONE,
+        PUT_BACK=PUT_BACK,
         WHO=[("hand-written", "Hand-written"), ("loop", "The loop's")],
         CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
     )
@@ -657,7 +551,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "recs",
             recs=recommendations(db, bool(s.recommend)),
             delegated=delegated(),
-            replies=loop_replies(*latest_report(db)),
+            replies=replies_for(db),
         )
 
     @app.get("/recommendations/{owner}/{name}/{number}/{n}", response_class=HTMLResponse)
@@ -678,7 +572,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                     d=found[0],
                     back=f"/recommendations/{i['repo']}/{number}/{n}",
                     delegated=delegated(),
-                    replies=loop_replies(*latest_report(db)),
+                    replies=replies_for(db),
                 )
         raise pages.not_found(
             "Recommendation not found", "Open Recommendations", "/recommendations"
@@ -691,6 +585,38 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         hand_over(db, *handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", "")))
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
+
+    def settle(repo: str, number: int, n: int, undo: bool = False) -> None:
+        """Mark section n of an open survey issue done (or put it back); 404 unless the pages
+        list it now."""
+        for i in recommendations(db, bool(s.recommend))["waiting"]:
+            if i["repo"].lower() != repo.lower() or i["number"] != number:
+                continue
+            if n and any(d["n"] == n for d in i["decisions"]):
+                now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+                with db.tx() as c:
+                    c.execute(
+                        "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ?", (repo, number, n)
+                    )
+                    if not undo:
+                        c.execute(
+                            "INSERT INTO settled VALUES (?, ?, ?, ?)", (i["repo"], number, n, now)
+                        )
+                return
+        raise HTTPException(404, NOT_A_DECISION)
+
+    app.state.settle = settle
+
+    @app.post("/recommendations/done")
+    async def rec_done(request: Request):
+        form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
+        pr, n = form.get("pr", ""), form.get("n", "")
+        if not re.fullmatch(r"\d{1,7}", pr) or not re.fullmatch(r"\d{1,3}", n):
+            raise HTTPException(400, NOT_A_DECISION)
+        settle(form.get("repo", ""), int(pr), int(n), undo=form.get("undo") == "1")
+        back = form.get("back", "/recommendations")
+        ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
+        return RedirectResponse(back if ok else "/recommendations", status_code=303)
 
     @app.get("/delegations")
     def delegated_items():
@@ -898,10 +824,12 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
     def recommendations_json() -> dict:
         recs = recommendations(db, bool(s.recommend))
         when = app.state.delegated()
-        replies = loop_replies(*latest_report(db))
+        replies = replies_for(db)
         decided = []
         for i in recs["waiting"]:
             for d in i["decisions"] or [whole_issue(i)]:
+                if d["done"]:
+                    continue
                 b = cast(dict, button(rec_target(i, d), when, replies))  # a decision always has one
                 decided.append(
                     {
@@ -915,6 +843,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                         "raised_text": raised(i),
                         "delegated_text": b["delegated_text"],
                         "delegate": button_json(b),
+                        "done": done_json(i, d),
                     }
                 )
         done = []
@@ -922,7 +851,8 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             word, tone = outcome(i)
             done.append(
                 {
-                    "id": f"{i['repo']}/{i['number']}",
+                    "id": f"{i['repo']}/{i['number']}"
+                    + (f"/{i['n']}" if i["kind"] == "decision" else ""),
                     "title": i["title"],
                     "repo": i["repo"],
                     "number": i["number"],
@@ -962,7 +892,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         found = [target(n) for n in report.get("needs_you") or []]
         found += [pr_target(r) for r in open_prs(db)]
         for i in recommendations(db, bool(s.recommend))["waiting"]:
-            found += [rec_target(i, d) for d in i["decisions"] or [None]]
+            found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
         return {(t["repo"].lower(), t["pr"], t["key"]) for t in found if t}
 
     @app.post("/api/v1/delegate")
@@ -985,6 +915,27 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             raise api.Problem(404, NOT_LISTED)
         when = hand_over(db, repo, number, key)
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
+
+    @app.post("/api/v1/recommendations/done")
+    async def done_from_phone(request: Request) -> dict:
+        """The page's Done button, for a decision the pages list now."""
+        try:
+            body = json.loads(await request.body())
+        except ValueError as exc:
+            raise api.Problem(400, DONE_BODY) from exc
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"repo", "pr", "n"}
+            or not isinstance(body["repo"], str)
+            or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
+            or type(body["n"]) is not int  # pylint: disable=unidiomatic-typecheck
+        ):
+            raise api.Problem(400, DONE_BODY)
+        try:
+            app.state.settle(body["repo"], body["pr"], body["n"])
+        except HTTPException as exc:
+            raise api.Problem(404, NOT_A_DECISION) from exc
+        return {"message": MARKED}
 
     @app.get("/api/v1/lessons")
     def lessons_json() -> dict:
