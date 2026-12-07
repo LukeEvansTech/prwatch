@@ -19,7 +19,7 @@
 <section class="panel pad">
   {% for label, text in d["paras"] %}<p>{% if label %}<b>{{ label | label_word }}</b> {% endif %}{{ text }}</p>{% endfor %}
 </section>
-{{ m.delegate(i | rec_target(d) | button(delegated), back) }}
+{{ m.delegate(i | rec_target(d) | button(delegated, replies), back) }}
 <div class="acts wrap">
   {% if i["url"] | github_url %}<a class="btn" href="{{ i['url'] | github_url }}">Open the issue</a>{% endif %}
   <a class="btn" href="/recommendations">All recommendations</a>
