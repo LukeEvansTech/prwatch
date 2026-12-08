@@ -8,7 +8,7 @@ anyio==4.16.0
     # via
     #   fastapi
     #   starlette
-apprise==2.3.0
+apprise==2.4.0
     # via fieldkit
 certifi==2026.11.20
     # via
