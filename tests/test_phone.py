@@ -501,7 +501,8 @@ def test_a_refusal_is_the_recorded_one(recs):
 def test_what_the_loop_reads_is_unchanged(made):
     client, db = made
     seed(db)
-    when = ago(hours=2, minutes=30).isoformat()
+    # The time seed() stored, not a second clock read that can land in the next second.
+    when = db.one("SELECT * FROM delegations")[3]
     assert client.get("/delegations").content == (
         f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"}}]'.encode()
     )
