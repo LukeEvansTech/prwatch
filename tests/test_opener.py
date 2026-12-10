@@ -180,8 +180,8 @@ def test_an_open_that_died_unanswered_counts_as_one_of_the_three(hub, monkeypatc
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
     posts = []
 
-    def lost(repo, branch, *rest):
-        posts.append(branch)
+    def lost(*args):
+        posts.append(args[1])
         raise net.GaveUp("timed out")
 
     monkeypatch.setattr(opener, "_open", lost)
