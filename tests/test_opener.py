@@ -178,7 +178,7 @@ def test_an_answer_that_may_have_opened_one_counts_as_one_of_the_three(hub):
 @pytest.mark.parametrize("name", ["../x", "acme/..", "acme", "acme/shop/more", "a b/shop"])
 def test_a_repository_name_that_is_not_owner_and_name_is_dropped(hub, monkeypatch, name):
     monkeypatch.setenv("PRWATCH_OPEN_REPOS", name)
-    assert config.load().open_repos == ()
+    assert not config.load().open_repos
 
 
 def test_a_branch_that_keeps_failing_does_not_use_up_the_three(hub, monkeypatch):
