@@ -84,11 +84,11 @@ that can push a branch but cannot open a pull request leaves the branch; after e
 app opens one against the default branch, titled with the first line of the branch's tip commit
 message and carrying the rest of that message as its text.
 
-| Setting                 | What                                                                 |
-| ----------------------- | -------------------------------------------------------------------- |
-| `PRWATCH_OPEN_TOKEN`    | a token that may open pull requests; used for that one call only     |
-| `PRWATCH_OPEN_REPOS`    | the repositories to look in, comma-separated `owner/repo`            |
-| `PRWATCH_OPEN_PREFIXES` | the branch name prefixes to look for, comma-separated (`fixes/`)     |
+| Setting                 | What                                                             |
+| ----------------------- | ---------------------------------------------------------------- |
+| `PRWATCH_OPEN_TOKEN`    | a token that may open pull requests; used for that one call only |
+| `PRWATCH_OPEN_REPOS`    | the repositories to look in, comma-separated `owner/repo`        |
+| `PRWATCH_OPEN_PREFIXES` | the branch name prefixes to look for, comma-separated (`fixes/`) |
 
 Branches are read with the account's own read-only token, never the write token. A branch is
 left alone when it has ever had a pull request (a closed one is not opened again), holds
