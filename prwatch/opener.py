@@ -17,7 +17,7 @@ from . import github
 from .config import Settings
 
 log = logging.getLogger(__name__)
-MAX_OPENS = 3  # per sweep, tried or opened
+MAX_OPENS = 3  # per sweep
 MAX_AGE = timedelta(days=7)
 MAX_TITLE = 120
 # A commit message is text another program wrote, about to be shown in a public repository.
@@ -54,7 +54,7 @@ def run(s: Settings) -> int:
     """Open what is waiting, at most MAX_OPENS; returns how many were opened."""
     if not (s.open_token and s.open_repos and s.open_prefixes):
         return 0
-    tried = opened = 0
+    opened = 0
     for repo in s.open_repos:
         read = s.token(repo.split("/", 1)[0])
         try:
@@ -66,7 +66,7 @@ def run(s: Settings) -> int:
             log.warning("%s branches not read: failed: %s", repo, _failed(e))
             continue
         for branch, sha in dict(found).items():
-            if tried >= MAX_OPENS:
+            if opened >= MAX_OPENS:
                 return opened
             try:
                 if github.has_pull(repo, branch, read) or not github.ahead(repo, base, sha, read):
@@ -80,10 +80,13 @@ def run(s: Settings) -> int:
                 if why:
                     log.warning("%s %s: refused: %s", repo, branch, why)
                     continue
-                tried += 1
                 number = _open(repo, branch, base, title, body, s.open_token)
                 opened += 1
                 log.info("%s %s: opened #%s", repo, branch, number)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 log.warning("%s %s: failed: %s", repo, branch, _failed(e))
+                # Only opened ones count, so a branch that keeps failing never starves the
+                # rest; a token refused here would be refused for every branch, so stop asking.
+                if getattr(e, "status", None) in (401, 403):
+                    break
     return opened

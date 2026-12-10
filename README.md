@@ -6,7 +6,8 @@ fixes what a small change can fix and hands the rest to a person) stays where it
 shows what is open, what needs a person, what the sweep did to every pull request and what it
 has learned.
 
-It decides nothing and changes nothing outside its own database. The **Delegate** button
+It decides nothing and, unless set up to [open pull requests for pushed
+branches](#pull-requests-for-pushed-branches), changes nothing outside its own database. The **Delegate** button
 records that an item is the sweep's to finish; the sweep reads the list from `/delegations` at
 the start of its next pass.
 

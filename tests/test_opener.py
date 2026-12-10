@@ -160,6 +160,29 @@ def test_a_failed_open_is_one_log_line_and_the_next_branch_is_still_tried(hub, c
     assert "other/b" not in caplog.text  # not a listed prefix
 
 
+def test_a_branch_that_keeps_failing_does_not_use_up_the_three(hub, monkeypatch):
+    hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
+    real = opener._open  # pylint: disable=protected-access
+
+    def flaky(repo, branch, *rest):
+        if branch < "fixes/3":
+            e = net.StatusError("refused")
+            e.status = 422
+            raise e
+        return real(repo, branch, *rest)
+
+    monkeypatch.setattr(opener, "_open", flaky)
+    assert opener.run(config.load()) == 2
+    assert [o["head"] for o in hub.opened] == ["fixes/3", "fixes/4"]
+
+
+def test_a_write_token_refused_once_is_not_tried_on_every_branch(hub):
+    hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
+    hub.post_status = 403
+    assert opener.run(config.load()) == 0
+    assert sum(m == "POST" for m, _, _ in hub.calls) == 1
+
+
 def test_a_sweep_ends_the_same_whether_or_not_an_open_failed(hub, monkeypatch, tmp_path):
     from prwatch import sweep  # pylint: disable=import-outside-toplevel
     from prwatch.db import open_db  # pylint: disable=import-outside-toplevel
