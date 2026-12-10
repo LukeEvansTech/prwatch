@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 from typing import Any
+from urllib.parse import quote
 
 from fieldkit import net
 
@@ -135,3 +136,31 @@ def checks(repo: str, sha: str, token: str) -> tuple[str, str]:
 def text_file(repo: str, path: str, token: str) -> str:
     got = _get(f"repos/{repo}/contents/{path}", token)
     return base64.b64decode(got["content"]).decode("utf-8")
+
+
+def default_branch(repo: str, token: str) -> str:
+    return str(_get(f"repos/{repo}", token)["default_branch"])
+
+
+def branches(repo: str, prefix: str, token: str) -> list[tuple[str, str]]:
+    """(name, tip commit) of each branch whose name starts with ``prefix``.
+    shortcut: the first 100; page when one prefix ever holds more."""
+    got = _get(f"repos/{repo}/git/matching-refs/heads/{quote(prefix)}", token, per_page=PAGE)
+    return [(r["ref"].removeprefix("refs/heads/"), r["object"]["sha"]) for r in got]
+
+
+def has_pull(repo: str, branch: str, token: str) -> bool:
+    """Whether the repository's own branch has ever had a pull request, open or not."""
+    head = f"{repo.split('/', 1)[0]}:{branch}"
+    return bool(_get(f"repos/{repo}/pulls", token, head=head, state="all", per_page=1))
+
+
+def ahead(repo: str, base: str, sha: str, token: str) -> bool:
+    """Whether a commit holds anything its base branch does not."""
+    return int(_get(f"repos/{repo}/compare/{quote(base)}...{sha}", token)["ahead_by"]) > 0
+
+
+def commit(repo: str, sha: str, token: str) -> tuple[str, str]:
+    """A commit's (message, time it was committed)."""
+    c = _get(f"repos/{repo}/commits/{sha}", token)["commit"]
+    return c["message"], c["committer"]["date"]

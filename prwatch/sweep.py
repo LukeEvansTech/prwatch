@@ -1,6 +1,7 @@
 """One sweep: read GitHub, the loop's records and its lessons, and store what they showed.
 
-The app decides nothing and changes nothing outside its own database. A source that could
+The app decides nothing, and the reads here change nothing outside its own database (the one
+write to GitHub, a pull request for a pushed branch, is ``opener.py``, after the sweep). A source that could
 not be read is recorded as failed and nothing it owns is touched: a pull request is marked
 merged or closed only when GitHub itself said so.
 """
@@ -16,7 +17,7 @@ from typing import Callable
 from fieldkit import runs
 from fieldkit.db import DB
 
-from . import github, logs
+from . import github, logs, opener
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -271,7 +272,11 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
 def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
     """Run one sweep; returns its run id, or 0 when another sweep is still going."""
     with runs.only(db) as mine:  # sweeps never overlap, across processes too
-        return _run(db, s, trigger) if mine else 0
+        if not mine:
+            return 0
+        run_id = _run(db, s, trigger)
+        opener.run(s)  # after the run is closed: nothing it does is part of the outcome
+        return run_id
 
 
 def start(db: DB, s: Settings, trigger: str = "manual") -> bool | str:
