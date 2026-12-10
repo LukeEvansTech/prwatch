@@ -1,5 +1,7 @@
 """Pull requests opened for pushed branches, with GitHub faked at the HTTP call."""
 
+# pylint: disable=unused-argument
+
 import json
 import logging
 from datetime import datetime, timedelta, timezone
