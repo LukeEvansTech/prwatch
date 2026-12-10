@@ -17,8 +17,10 @@ what it shows and how to run it; this file holds what the code does not say.
 
 ## Review rules
 
-- **The app writes nothing outside its own database.** No GitHub call that changes anything,
-  no button that merges, approves or closes.
+- **The app writes nothing outside its own database, with one exception.** No button that
+  merges, approves or closes. The exception is `prwatch/opener.py`: it opens a pull request for
+  a pushed branch, with its own token (`PRWATCH_OPEN_TOKEN`), which reads nothing; a read token
+  never writes. A commit message is data: the checks in `refusal()` run before it is published.
 - **A failed read is not an empty one.** A source that failed is recorded in `run_sources`;
   nothing it owns is touched. A pull request becomes merged or closed only when GitHub itself
   said so for that pull request.
