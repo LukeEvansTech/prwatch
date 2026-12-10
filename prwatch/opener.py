@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from fieldkit import net
@@ -30,7 +32,13 @@ def refusal(title: str, body: str) -> str:
         return "empty title"
     if len(title) > MAX_TITLE:
         return f"title over {MAX_TITLE} characters"
-    text = f"{title}\n{body}".lower()
+    # Compared as a reader would see it: compatibility forms folded, invisible characters
+    # dropped, any dash a hyphen, any run of white space (a wrapped line) one space.
+    # shortcut: look-alike letters from another script still pass; add a confusables table if
+    # a pushing job is ever not trusted to that degree.
+    text = unicodedata.normalize("NFKC", f"{title}\n{body}")
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    text = re.sub(r"\s+", " ", re.sub("[\u2010-\u2015\u2212]", "-", text)).casefold()
     return next((f'text contains "{w}"' for w in REFUSED if w in text), "")
 
 
@@ -83,15 +91,16 @@ def run(s: Settings) -> int:
                 used += 1
                 try:
                     number = _open(repo, branch, base, title, body, s.open_token)
-                except net.StatusError:
-                    used -= 1  # GitHub said no; a call that died unanswered may have opened one
+                except net.StatusError as e:
+                    status = getattr(e, "status", None) or 0
+                    if status in (401, 403):  # this token would be refused for every branch
+                        log.warning("%s %s: failed: %s", repo, branch, status)
+                        return opened
+                    if 400 <= status < 500:
+                        used -= 1  # GitHub said no; anything else may still have opened one
                     raise
                 opened += 1
                 log.info("%s %s: opened #%s", repo, branch, number)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 log.warning("%s %s: failed: %s", repo, branch, _failed(e))
-                # A refusal does not count toward the limit, so a branch that keeps failing
-                # never starves the rest; a token refused here would be refused for every branch, so stop asking.
-                if getattr(e, "status", None) in (401, 403):
-                    break
     return opened

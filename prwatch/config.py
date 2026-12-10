@@ -53,7 +53,11 @@ def load() -> Settings:
     owners = tuple(o.strip() for o in env_str("PRWATCH_OWNERS").split(",") if o.strip())
     lessons = env_str("PRWATCH_LESSONS_REPO")
     # A name that is not owner/repo would put arbitrary text in a request path.
-    repos = tuple(r for r in _list("PRWATCH_OPEN_REPOS") if re.fullmatch(r"[\w.-]+/[\w.-]+", r))
+    repos = tuple(
+        r
+        for r in _list("PRWATCH_OPEN_REPOS")
+        if re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", r)
+    )
     s = Settings(
         common=Common.load("PRWATCH"),
         schedule=env_str("PRWATCH_SCHEDULE", "*/15 * * * *"),
