@@ -176,6 +176,19 @@ def test_a_branch_that_keeps_failing_does_not_use_up_the_three(hub, monkeypatch)
     assert [o["head"] for o in hub.opened] == ["fixes/3", "fixes/4"]
 
 
+def test_an_open_that_died_unanswered_counts_as_one_of_the_three(hub, monkeypatch):
+    hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
+    posts = []
+
+    def lost(repo, branch, *rest):
+        posts.append(branch)
+        raise net.GaveUp("timed out")
+
+    monkeypatch.setattr(opener, "_open", lost)
+    assert opener.run(config.load()) == 0
+    assert len(posts) == 3
+
+
 def test_a_write_token_refused_once_is_not_tried_on_every_branch(hub):
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
     hub.post_status = 403

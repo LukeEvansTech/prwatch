@@ -54,7 +54,7 @@ def run(s: Settings) -> int:
     """Open what is waiting, at most MAX_OPENS; returns how many were opened."""
     if not (s.open_token and s.open_repos and s.open_prefixes):
         return 0
-    opened = 0
+    opened = used = 0
     for repo in s.open_repos:
         read = s.token(repo.split("/", 1)[0])
         try:
@@ -66,7 +66,7 @@ def run(s: Settings) -> int:
             log.warning("%s branches not read: failed: %s", repo, _failed(e))
             continue
         for branch, sha in dict(found).items():
-            if opened >= MAX_OPENS:
+            if used >= MAX_OPENS:
                 return opened
             try:
                 if github.has_pull(repo, branch, read) or not github.ahead(repo, base, sha, read):
@@ -80,13 +80,18 @@ def run(s: Settings) -> int:
                 if why:
                     log.warning("%s %s: refused: %s", repo, branch, why)
                     continue
-                number = _open(repo, branch, base, title, body, s.open_token)
+                used += 1
+                try:
+                    number = _open(repo, branch, base, title, body, s.open_token)
+                except net.StatusError:
+                    used -= 1  # GitHub said no; a call that died unanswered may have opened one
+                    raise
                 opened += 1
                 log.info("%s %s: opened #%s", repo, branch, number)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 log.warning("%s %s: failed: %s", repo, branch, _failed(e))
-                # Only opened ones count, so a branch that keeps failing never starves the
-                # rest; a token refused here would be refused for every branch, so stop asking.
+                # A refusal does not count toward the limit, so a branch that keeps failing
+                # never starves the rest; a token refused here would be refused for every branch, so stop asking.
                 if getattr(e, "status", None) in (401, 403):
                     break
     return opened
