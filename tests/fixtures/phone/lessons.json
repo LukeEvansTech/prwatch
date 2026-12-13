@@ -28,9 +28,7 @@
     {
       "type": "list",
       "ordered": false,
-      "items": [
-        "A replace in a plan always goes to a person."
-      ]
+      "items": ["A replace in a plan always goes to a person."]
     },
     {
       "type": "paragraph",
