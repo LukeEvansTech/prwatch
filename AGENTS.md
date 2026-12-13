@@ -15,6 +15,18 @@ what it shows and how to run it; this file holds what the code does not say.
 - Before pushing: `python -m pytest -q`, then black, isort, flake8, pylint, ruff and mypy with
   the configs in `.github/linters/`.
 
+## Different from the other fieldkit apps, on purpose
+
+- **It sends nothing.** The sweep's own repository mails and alerts; this app only shows. So
+  there is no `seen` table, no `notify` call, no Notifications tab, no `--no-notify` and no
+  `push-test`. When alerts move here, all five arrive together.
+- **One write outside its database:** `opener.py`, with its own token and its own gauge,
+  `prwatch_open_last_success_timestamp_seconds`.
+- **Reads are `github.py`, `logs.py` and `recs.py`**, not one `sources.py`; nothing is judged,
+  so there is no `judge.py`.
+- **`/delegations` is served without the sign-in** by the cluster's route, not as an open path
+  in the guard.
+
 ## Review rules
 
 - **The app writes nothing outside its own database, with one exception.** No button that

@@ -654,7 +654,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     if start_scheduler:
         scheduler.start(s.schedule, s.common.timezone, lambda: sweep.run(db, s), "sweep")
-        threading.Thread(target=sweep.run, args=(db, s, "start"), daemon=True).start()
+        if scheduler.missed(s.schedule, s.common.timezone, runs.last_started(db)):
+            # a fresh volume, or a restart that cost the last scheduled sweep
+            threading.Thread(target=sweep.run, args=(db, s, "start"), daemon=True).start()
     return app
 
 

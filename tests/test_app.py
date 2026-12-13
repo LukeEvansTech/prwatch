@@ -4,6 +4,7 @@
 
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -774,3 +775,21 @@ def test_sign_out_shows_on_every_page_once_its_address_is_set(env, monkeypatch):
         assert 'href="https://id.example.test/out"' in got and "Sign out" in got, path
     tabs = client.get("/").text
     assert tabs.index(">Recommendations<") < tabs.index(">Runs<")  # Runs is the last tab
+
+
+def test_a_restart_sweeps_only_when_a_scheduled_time_went_by(env, monkeypatch):
+    _, db, _ = env
+    monkeypatch.setenv("PRWATCH_SCHEDULE", "0 0 1 1 *")  # yearly, so none falls due mid-test
+    s = config.load()
+    started = []
+    monkeypatch.setattr(web.scheduler, "start", lambda *a, **k: None)
+    monkeypatch.setattr(
+        web.threading,
+        "Thread",
+        lambda target, args, daemon: SimpleNamespace(start=lambda: started.append(args[2])),
+    )
+    create_app(s, db, start_scheduler=True)
+    assert started == ["start"]  # a fresh volume
+    sweep.run(db, s)
+    create_app(s, db, start_scheduler=True)
+    assert started == ["start"]  # the last sweep ran on time
