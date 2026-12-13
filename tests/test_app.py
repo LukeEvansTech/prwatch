@@ -215,6 +215,7 @@ def test_pages_render_and_only_github_links_become_links(env):
     assert client.get(f"/pr/{OWNER}/shop/99").status_code == 404
     assert client.get("/health").json()["ok"] is True
     assert "prwatch_last_success_timestamp_seconds" in client.get("/metrics").text
+    assert "prwatch_open_last_success" not in client.get("/metrics").text  # the opener is off
 
 
 def test_a_browser_gets_the_shared_not_found_page_and_other_clients_keep_json(env):

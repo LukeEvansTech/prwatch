@@ -54,9 +54,11 @@ def load() -> Settings:
     lessons = env_str("PRWATCH_LESSONS_REPO")
     # A name that is not owner/repo would put arbitrary text in a request path.
     repos = tuple(
-        r
-        for r in _list("PRWATCH_OPEN_REPOS")
-        if re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", r)
+        dict.fromkeys(  # each once, in the order given
+            r
+            for r in _list("PRWATCH_OPEN_REPOS")
+            if re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", r)
+        )
     )
     s = Settings(
         common=Common.load("PRWATCH"),
