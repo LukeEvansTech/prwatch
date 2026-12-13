@@ -98,7 +98,8 @@ def _run(s: Settings) -> tuple[int, bool]:
             continue
         for branch, sha in dict(found).items():
             if used >= MAX_OPENS:
-                return opened, ok
+                # a later repository was not read, so this run does not count as clean
+                return opened, ok and repo == s.open_repos[-1]
             try:
                 if github.has_pull(repo, branch, read) or not github.ahead(repo, base, sha, read):
                     continue

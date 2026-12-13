@@ -257,3 +257,17 @@ def test_a_clean_run_is_timed_and_a_failed_one_is_not(hub, monkeypatch):
     assert opener.last_success == 0.0  # the branches could not be read
     monkeypatch.delenv("PRWATCH_OPEN_TOKEN")
     assert not opener.enabled(config.load())
+
+
+def test_a_run_that_stopped_at_three_before_the_last_repository_is_not_timed(hub, monkeypatch):
+    monkeypatch.setattr(opener, "last_success", 0.0)
+    hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in "abcd"}
+    s = config.load()
+    two = SimpleNamespace(
+        open_token=s.open_token,
+        open_repos=(REPO, "acme/other"),
+        open_prefixes=s.open_prefixes,
+        token=s.token,
+    )
+    assert opener.run(two) == 3 and opener.last_success == 0.0
+    assert opener.run(s) == 1 and opener.last_success > 0  # one repository: all of it was read
