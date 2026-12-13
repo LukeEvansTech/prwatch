@@ -522,6 +522,7 @@ def test_a_delegated_recommendation_shows_the_loops_reply(recs):
         )
     got = client.get("/api/v1/recommendations").json()["decisions"][1]["delegate"]
     assert got["reply"] == "Not built: X"
+    assert got["reply_text"] == "The loop replied: Not built: X"  # the phone shows this as sent
     page = client.get("/recommendations").text
     assert "The loop replied: Not built: X" in page and "next pass" not in page
     db.run("DELETE FROM passes WHERE id = 'new'")
