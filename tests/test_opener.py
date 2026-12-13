@@ -271,3 +271,8 @@ def test_a_run_that_stopped_at_three_before_the_last_repository_is_not_timed(hub
     )
     assert opener.run(two) == 3 and opener.last_success == 0.0
     assert opener.run(s) == 1 and opener.last_success > 0  # one repository: all of it was read
+
+
+def test_a_repository_named_twice_is_looked_in_once(hub, monkeypatch):
+    monkeypatch.setenv("PRWATCH_OPEN_REPOS", f"{REPO},acme/other,{REPO}")
+    assert config.load().open_repos == (REPO, "acme/other")
