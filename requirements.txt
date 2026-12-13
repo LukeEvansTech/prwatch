@@ -26,7 +26,7 @@ fastapi==0.166.0
     # via
     #   -r requirements.in
     #   fieldkit
-fieldkit @ git+https://github.com/LukeEvansTech/fieldkit@v0.32.3
+fieldkit @ git+https://github.com/LukeEvansTech/fieldkit@v0.39.0
     # via -r requirements.in
 h11==0.16.0
     # via uvicorn
@@ -35,7 +35,9 @@ idna==3.21
     #   anyio
     #   requests
 jinja2==3.1.6
-    # via -r requirements.in
+    # via
+    #   -r requirements.in
+    #   fieldkit
 markdown==3.11.4
     # via apprise
 markupsafe==3.0.4
