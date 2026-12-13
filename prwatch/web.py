@@ -21,8 +21,9 @@ from fieldkit import api, design, guard, metrics, pages, runs, scheduler
 from fieldkit.db import DB
 
 from . import opener, sweep
-from .config import BOTS, PREFIXES, Settings
+from .config import Settings
 from .db import open_db
+from .lines import action_lines, pull_lines, whose
 from .recs import (
     BLOCKS,
     DECISIONS_TITLE,
@@ -260,43 +261,6 @@ def hand_over(db: DB, repo: str, number: int, key: str) -> str:
             "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
         )
     return now
-
-
-def whose(pr) -> str:
-    mine = pr["author"] in BOTS or (pr["same_repo"] and pr["head_ref"].startswith(PREFIXES))
-    return "loop" if mine else "hand-written"
-
-
-def pull_lines(pr) -> str:
-    """A pull request's row on the phone: where and whose, what stands out, the loop's last word."""
-    first = f"{pr['repo']}#{pr['number']} · {pr['author']}, "
-    first += "the loop's" if whose(pr) == "loop" else "hand-written"
-    flags = [
-        word
-        for word, on in (
-            ("Draft", pr["draft"]),
-            ("Conflict", pr["mergeable"] == "dirty"),
-            (f"Failing: {pr['failing']}", pr["failing"]),
-        )
-        if on
-    ]
-    return "\n".join(x for x in (first, " · ".join(flags), pr["last_action"] or "") if x)
-
-
-def action_lines(a) -> str:
-    """One thing the loop did, on the phone: the title, why, the bump and how it ended."""
-    bump = a["package"] or ""
-    if bump and (a["from_v"] or a["to_v"]):
-        bump = f"{bump} {a['from_v']} → {a['to_v']}"
-    ended = a["state"] if a["state"] and a["state"] not in ("open", a["action"]) else ""
-    lines = (
-        a["title"] or "",
-        a["why"],
-        bump,
-        f"Deploy: {a['deploy']}" if a["deploy"] else "",
-        f"Since {ended}" if ended else "",
-    )
-    return "\n".join(x for x in lines if x)
 
 
 def lesson_blocks(text: str) -> list[tuple[str, str]]:
