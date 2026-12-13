@@ -198,6 +198,7 @@ def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict
     reply = (replies or {}).get(k)
     if when and reply and (later := parse_time(reply[1])) and later > (parse_time(when) or later):
         b["reply"] = reply[0]
+        b["reply_text"] = f"The loop replied: {reply[0]}"
     return b
 
 
@@ -264,6 +265,38 @@ def hand_over(db: DB, repo: str, number: int, key: str) -> str:
 def whose(pr) -> str:
     mine = pr["author"] in BOTS or (pr["same_repo"] and pr["head_ref"].startswith(PREFIXES))
     return "loop" if mine else "hand-written"
+
+
+def pull_lines(pr) -> str:
+    """A pull request's row on the phone: where and whose, what stands out, the loop's last word."""
+    first = f"{pr['repo']}#{pr['number']} · {pr['author']}, "
+    first += "the loop's" if whose(pr) == "loop" else "hand-written"
+    flags = [
+        word
+        for word, on in (
+            ("Draft", pr["draft"]),
+            ("Conflict", pr["mergeable"] == "dirty"),
+            (f"Failing: {pr['failing']}", pr["failing"]),
+        )
+        if on
+    ]
+    return "\n".join(x for x in (first, " · ".join(flags), pr["last_action"] or "") if x)
+
+
+def action_lines(a) -> str:
+    """One thing the loop did, on the phone: the title, why, the bump and how it ended."""
+    bump = a["package"] or ""
+    if bump and (a["from_v"] or a["to_v"]):
+        bump = f"{bump} {a['from_v']} → {a['to_v']}"
+    ended = a["state"] if a["state"] and a["state"] not in ("open", a["action"]) else ""
+    lines = (
+        a["title"] or "",
+        a["why"],
+        bump,
+        f"Deploy: {a['deploy']}" if a["deploy"] else "",
+        f"Since {ended}" if ended else "",
+    )
+    return "\n".join(x for x in lines if x)
 
 
 def lesson_blocks(text: str) -> list[tuple[str, str]]:
@@ -755,6 +788,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                     "created_at": api.iso(parse_time(r["created"])),
                     "url": github_url(r["url"]) or None,
                     "last_action": r["last_action"] or "",
+                    "lines": pull_lines(r),
                     "delegate": button_json(button(pr_target(r), when)),
                 }
                 for r in rows[(n - 1) * api.PER_PAGE : n * api.PER_PAGE]
@@ -786,6 +820,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                     "to": a["to_v"],
                     "ended": a["state"] if a["state"] and a["state"] != "open" else None,
                     "ended_tone": STATE_TONES.get(a["state"] or "", ""),
+                    "lines": action_lines(a),
                 }
                 for a in rows
             ],
