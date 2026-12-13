@@ -680,6 +680,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                 else {}
             ),
         },
+        db=db,
+        schedule=s.schedule,
+        tz=s.common.timezone,
     )
 
     phone(app, db, s)
