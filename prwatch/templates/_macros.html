@@ -31,9 +31,9 @@
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["when"] %}
   {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} {% if b["reply"] %}<span class="muted">{{ b["reply_text"] }}</span>{% else %}<span class="muted">The loop takes it on its next pass.</span>{% endif %}
-  <button class="btn" type="submit">{{ b["label"] }}</button>
+  {{ fkp.button(b["label"]) }}
   {% else %}
-  <button class="btn" type="submit"{% if b["repo"] %} aria-label="Delegate {{ b['repo'] }}#{{ b['pr'] }} to the loop"{% endif %}>{{ b["label"] }}</button>
+  {{ fkp.button(b["label"], aria_label="Delegate " ~ b["repo"] ~ "#" ~ b["pr"] ~ " to the loop" if b["repo"] else "") }}
   {% endif %}
 </form>
 {% endif %}
@@ -84,6 +84,6 @@
   <input type="hidden" name="n" value="{{ d['n'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}
-  <button class="btn" type="submit" aria-label="{{ PUT_BACK if d['done'] else 'Mark done' }}: {{ d['title'] }}">{{ PUT_BACK if d["done"] else DONE }}</button>
+  {{ fkp.button(PUT_BACK if d["done"] else DONE, aria_label=(PUT_BACK if d["done"] else "Mark done") ~ ": " ~ d["title"]) }}
 </form>
 {% endmacro %}
