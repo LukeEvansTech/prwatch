@@ -761,3 +761,16 @@ def test_a_pass_that_finds_a_decision_already_done_settles_it_once(env, monkeypa
     db.run("DELETE FROM settled")
     sweep.run(db, s)
     assert web.recommendations(db)["count"] == 2
+
+
+def test_sign_out_shows_on_every_page_once_its_address_is_set(env, monkeypatch):
+    s, db, _ = env
+    browser = {"accept": "text/html"}
+    assert "Sign out" not in TestClient(create_app(s, db)).get("/").text
+    monkeypatch.setenv("PRWATCH_SIGN_OUT_URL", "https://id.example.test/out")
+    client = TestClient(create_app(config.load(), db))
+    for path in ("/", "/prs", "/runs", "/nowhere"):
+        got = client.get(path, headers=browser).text
+        assert 'href="https://id.example.test/out"' in got and "Sign out" in got, path
+    tabs = client.get("/").text
+    assert tabs.index(">Recommendations<") < tabs.index(">Runs<")  # Runs is the last tab
