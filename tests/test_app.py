@@ -216,7 +216,8 @@ def test_pages_render_and_only_github_links_become_links(env):
     assert client.get(f"/pr/{OWNER}/shop/99").status_code == 404
     assert client.get("/health").json()["ok"] is True
     assert "prwatch_last_success_timestamp_seconds" in client.get("/metrics").text
-    assert "\nfieldkit_" in client.get("/metrics").text  # the series every app shares
+    # the series every app shares
+    assert "\nfieldkit_run_last_status" in client.get("/metrics").text
     assert "prwatch_open_last_success" not in client.get("/metrics").text  # the opener is off
 
 
@@ -804,3 +805,11 @@ def test_the_lessons_file_in_the_shared_block_shape_joins_a_run_of_list_lines():
         {"type": "paragraph", "text": "words"},
         {"type": "list", "ordered": False, "items": ["c"]},
     ]
+
+
+def test_a_failed_sweep_is_in_the_metrics(env):
+    s, db, _ = env
+    runs.finish(db, runs.start(db, "manual"), status="failed", error="RuntimeError")
+    got = TestClient(create_app(s, db)).get("/metrics").text
+    assert 'fieldkit_run_last_status{status="failed"} 1' in got
+    assert 'fieldkit_run_last_failure_timestamp_seconds{status="failed"}' in got
