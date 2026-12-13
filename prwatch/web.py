@@ -93,10 +93,10 @@ TABS = [
     ("needs", "Needs you", "/"),
     ("prs", "Pull requests", "/prs"),
     ("history", "History", "/history"),
-    ("runs", "Runs", "/runs"),
     ("news", "Newsletters", "/newsletters"),
     ("lessons", "Lessons", "/lessons"),
     ("recs", "Recommendations", "/recommendations"),
+    ("runs", "Runs", "/runs"),
 ]
 # What a read counts: every record it took in (pull requests, the loop's runs, lessons).
 ITEMS = ("record", "records")
@@ -378,6 +378,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
     )
     pages.register(tpl.env, "prwatch", TABS, tz=s.common.timezone)
+    # a global, so every page shows Sign out: the shared Runs and error pages too
+    tpl.env.globals["sign_out_url"] = s.common.sign_out_url
     design.mount(app)
 
     def delegations() -> list:
