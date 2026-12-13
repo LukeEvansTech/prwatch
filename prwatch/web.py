@@ -20,7 +20,7 @@ from fastapi.templating import Jinja2Templates
 from fieldkit import api, design, guard, metrics, pages, runs, scheduler
 from fieldkit.db import DB
 
-from . import sweep
+from . import opener, sweep
 from .config import BOTS, PREFIXES, Settings
 from .db import open_db
 from .recs import (
@@ -638,6 +638,12 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         lambda: {
             "open_pull_requests": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
             "needs_you": len(latest_report(db)[0].get("needs_you") or []),
+            # only while the opener is on, so an alert on its age never fires for one that is off
+            **(
+                {"open_last_success_timestamp_seconds": opener.last_success}
+                if opener.enabled(s)
+                else {}
+            ),
         },
     )
 

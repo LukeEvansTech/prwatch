@@ -231,3 +231,29 @@ def test_a_sweep_ends_the_same_whether_or_not_an_open_failed(hub, monkeypatch, t
     run_id = sweep.run(db, s)
     assert db.one("SELECT status FROM runs WHERE id = ?", run_id)["status"] == "success"
     assert ("POST", "/pulls", WRITE) in hub.calls
+
+
+def test_a_clean_run_is_timed_and_a_failed_one_is_not(hub, monkeypatch):
+    monkeypatch.setattr(opener, "last_success", 0.0)
+    hub.branches = {"fixes/a": {"message": "fix: a"}}
+    hub.post_status = 403
+    opener.run(config.load())
+    assert opener.last_success == 0.0  # the write token was refused
+    hub.post_status = 500
+    opener.run(config.load())
+    assert opener.last_success == 0.0  # the open failed
+    hub.branches = {"fixes/a": {"message": "fix: a\n\nCo-authored-by: someone"}}
+    opener.run(config.load())
+    refused = opener.last_success  # text that needs a person is not a failure
+    assert refused > 0 and not hub.opened
+    monkeypatch.setattr(opener, "last_success", 0.0)
+    hub.post_status = None
+    hub.branches = {}
+    opener.run(config.load())
+    assert opener.last_success > 0  # nothing waiting is a good run
+    monkeypatch.setattr(opener, "last_success", 0.0)
+    monkeypatch.delenv("PRWATCH_GITHUB_TOKEN_ACME")
+    opener.run(config.load())
+    assert opener.last_success == 0.0  # the branches could not be read
+    monkeypatch.delenv("PRWATCH_OPEN_TOKEN")
+    assert not opener.enabled(config.load())

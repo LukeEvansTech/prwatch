@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -58,10 +59,31 @@ def _open(repo: str, branch: str, base: str, title: str, body: str, token: str) 
     return int(json.loads(r.body)["number"])
 
 
+# Unix time of the last run that read every repository's branches and failed at none, for
+# /metrics; 0 until one has. A branch whose text was refused is not a failure: it needs a person.
+# shortcut: held in this process, so a restart reads 0 until the next sweep; store it once
+# there is more than one replica.
+last_success = 0.0  # pylint: disable=invalid-name
+
+
+def enabled(s: Settings) -> bool:
+    return bool(s.open_token and s.open_repos and s.open_prefixes)
+
+
 def run(s: Settings) -> int:
     """Open what is waiting, at most MAX_OPENS; returns how many were opened."""
-    if not (s.open_token and s.open_repos and s.open_prefixes):
+    global last_success  # pylint: disable=global-statement
+    if not enabled(s):
         return 0
+    opened, ok = _run(s)
+    if ok:
+        last_success = time.time()
+    return opened
+
+
+def _run(s: Settings) -> tuple[int, bool]:
+    """How many were opened, and whether nothing failed."""
+    ok = True
     opened = used = 0
     for repo in s.open_repos:
         read = s.token(repo.split("/", 1)[0])
@@ -72,10 +94,11 @@ def run(s: Settings) -> int:
             found = [(b, sha) for p in s.open_prefixes for b, sha in github.branches(repo, p, read)]
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s branches not read: failed: %s", repo, _failed(e))
+            ok = False
             continue
         for branch, sha in dict(found).items():
             if used >= MAX_OPENS:
-                return opened
+                return opened, ok
             try:
                 if github.has_pull(repo, branch, read) or not github.ahead(repo, base, sha, read):
                     continue
@@ -95,7 +118,7 @@ def run(s: Settings) -> int:
                     status = getattr(e, "status", None) or 0
                     if status in (401, 403):  # this token would be refused for every branch
                         log.warning("%s %s: failed: %s", repo, branch, status)
-                        return opened
+                        return opened, False
                     if 400 <= status < 500:
                         used -= 1  # GitHub said no; anything else may still have opened one
                     raise
@@ -103,4 +126,5 @@ def run(s: Settings) -> int:
                 log.info("%s %s: opened #%s", repo, branch, number)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 log.warning("%s %s: failed: %s", repo, branch, _failed(e))
-    return opened
+                ok = False
+    return opened, ok
