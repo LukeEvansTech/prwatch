@@ -280,6 +280,22 @@ def lesson_blocks(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def lesson_content(text: str) -> list[dict]:
+    """The lessons file in the phone's shared block shape (heading, paragraph, list). The
+    file's own title is left out: the page and the screen already carry it."""
+    out: list[dict] = []
+    for kind, line in lesson_blocks(text):
+        if kind == "li" and out and out[-1]["type"] == "list":
+            out[-1]["items"].append(line)
+        elif kind == "li":
+            out.append({"type": "list", "ordered": False, "items": [line]})
+        elif kind == "h2":
+            out.append({"type": "heading", "level": 2, "text": line})
+        elif kind == "p":
+            out.append({"type": "paragraph", "text": line})
+    return out
+
+
 def latest_report(db: DB) -> tuple[dict, str]:
     row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
     return (json.loads(row["report"]), row["time"]) if row else ({}, "")
@@ -959,6 +975,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             "configured": bool(s.lessons_repo),
             "read_at": api.iso(parse_time(got.get("read", ""))),
             "blocks": [{"kind": k, "text": x} for k, x in lesson_blocks(got.get("text", ""))],
+            "content": lesson_content(got.get("text", "")),
             "packages": [
                 {"package": b["package"], "bumps": b["bumps"], "trouble": b["trouble"]}
                 for b in biting(db)

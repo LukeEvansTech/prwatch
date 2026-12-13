@@ -19,6 +19,22 @@
       "text": "Read before merging."
     }
   ],
+  "content": [
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Terraform"
+    },
+    {
+      "type": "list",
+      "ordered": false,
+      "items": ["A replace in a plan always goes to a person."]
+    },
+    {
+      "type": "paragraph",
+      "text": "Read before merging."
+    }
+  ],
   "packages": [
     {
       "package": "planner",

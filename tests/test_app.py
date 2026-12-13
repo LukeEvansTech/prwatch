@@ -794,3 +794,13 @@ def test_a_restart_sweeps_only_when_a_scheduled_time_went_by(env, monkeypatch):
     sweep.run(db, s)
     create_app(s, db, start_scheduler=True)
     assert started == ["start"]  # the last sweep ran on time
+
+
+def test_the_lessons_file_in_the_shared_block_shape_joins_a_run_of_list_lines():
+    got = web.lesson_content("# Lessons\n## One\n- a\n* b\nwords\n- c\n")
+    assert got == [
+        {"type": "heading", "level": 2, "text": "One"},
+        {"type": "list", "ordered": False, "items": ["a", "b"]},
+        {"type": "paragraph", "text": "words"},
+        {"type": "list", "ordered": False, "items": ["c"]},
+    ]
