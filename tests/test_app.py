@@ -216,7 +216,8 @@ def test_pages_render_and_only_github_links_become_links(env):
     assert client.get(f"/pr/{OWNER}/shop/99").status_code == 404
     assert client.get("/health").json()["ok"] is True
     assert "prwatch_last_success_timestamp_seconds" in client.get("/metrics").text
-    assert "\nfieldkit_run_last_status" in client.get("/metrics").text  # the series every app shares
+    # the series every app shares
+    assert "\nfieldkit_run_last_status" in client.get("/metrics").text
     assert "prwatch_open_last_success" not in client.get("/metrics").text  # the opener is off
 
 
