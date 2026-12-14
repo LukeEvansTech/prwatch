@@ -50,3 +50,20 @@ what it shows and how to run it; this file holds what the code does not say.
   detail live in the database; tests use invented names and build any secret-looking value while
   the test runs.
 - **Every scheduled pipeline alerts on the age of its last success**, not on errors or liveness.
+
+## Tell fieldkit what you build
+
+When a change adds or alters something that does not come from fieldkit (a page part, a mail
+part, a helper, an API shape, an alert, how a scheduled run behaves; on the phone a view, a
+modifier or a setting), open an issue before you merge:
+
+- server or web or mail: `gh issue create -R LukeEvansTech/fieldkit --label from-app`
+- phone: `gh issue create -R LukeEvansTech/fieldkit-ios --label from-app`
+
+Title: `<app>: <what it is>`. Body: what it does, the pull request, and which other apps could
+use it. Do not wait for an answer; merge as usual.
+
+fieldkit is a public repository: no personal data, prices, customer names or cluster internals
+in the issue.
+
+Not needed for wording, prompts, sources, version pins, or a fix inside logic only this app has.
