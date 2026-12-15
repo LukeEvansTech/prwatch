@@ -17,7 +17,7 @@ from urllib.parse import parse_qs
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from fieldkit import api, design, guard, metrics, pages, runs, scheduler
+from fieldkit import api, design, guard, mail, markdown, metrics, pages, runs, scheduler
 from fieldkit.db import DB
 
 from . import opener, sweep
@@ -113,6 +113,8 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PULL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
 )
+# The mail goes out before the pass is published, and the page waits for the sweep after that.
+NO_NEWSLETTER = "Newsletter not found. A new one shows here after the sweep that follows its mail."
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 # The Delegate button's words, on the pages and the phone alike.
 DELEGATE = "Delegate to the loop"
@@ -281,19 +283,9 @@ def lesson_blocks(text: str) -> list[tuple[str, str]]:
 
 
 def lesson_content(text: str) -> list[dict]:
-    """The lessons file in the phone's shared block shape (heading, paragraph, list). The
-    file's own title is left out: the page and the screen already carry it."""
-    out: list[dict] = []
-    for kind, line in lesson_blocks(text):
-        if kind == "li" and out and out[-1]["type"] == "list":
-            out[-1]["items"].append(line)
-        elif kind == "li":
-            out.append({"type": "list", "ordered": False, "items": [line]})
-        elif kind == "h2":
-            out.append({"type": "heading", "level": 2, "text": line})
-        elif kind == "p":
-            out.append({"type": "paragraph", "text": line})
-    return out
+    """The lessons file in the phone's shared block shape. The file's own title is left out:
+    the screen already carries it."""
+    return [b for b in markdown.plain(markdown.blocks(text)) if b.get("level") != 1]
 
 
 def latest_report(db: DB) -> tuple[dict, str]:
@@ -394,6 +386,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     # a global, so every page shows Sign out: the shared Runs and error pages too
     tpl.env.globals["sign_out_url"] = s.common.sign_out_url
     design.mount(app)
+    mail.open_page(app, tpl)  # the newsletter mail's Open in PRwatch button
 
     def delegations() -> list:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
@@ -543,7 +536,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def newsletter(request: Request, pass_id: str):
         row = db.one("SELECT time, report FROM passes WHERE id = ?", pass_id)
         if not row:
-            raise pages.not_found("Newsletter not found", "Open Newsletters", "/newsletters")
+            raise pages.not_found(NO_NEWSLETTER, "Open Newsletters", "/newsletters")
         return page(
             request, "newsletter.html", "news", report=json.loads(row["report"]), when=row["time"]
         )
@@ -828,7 +821,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
     def newsletter_json(pass_id: str) -> dict:
         row = db.one("SELECT id, time, report FROM passes WHERE id = ?", pass_id)
         if not row:
-            raise api.Problem(404, "No newsletter by that id.")
+            raise api.Problem(404, NO_NEWSLETTER)
         report = json.loads(row["report"])
         return {
             "id": row["id"],
