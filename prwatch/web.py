@@ -114,7 +114,7 @@ PULL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
 )
 # The mail goes out before the pass is published, and the page waits for the sweep after that.
-NO_NEWSLETTER = "Newsletter not found. A new one shows here after the sweep that follows its mail."
+NO_NEWSLETTER = "Newsletter not found. If its mail has just arrived, try again in 15 minutes."
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 # The Delegate button's words, on the pages and the phone alike.
 DELEGATE = "Delegate to the loop"
