@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from fieldkit import net, runs
+from fieldkit import mail, net, runs
 from fieldkit.pages import ago
 from prwatch import config, github, recs, sweep, web
 from prwatch.db import open_db
@@ -798,13 +798,31 @@ def test_a_restart_sweeps_only_when_a_scheduled_time_went_by(env, monkeypatch):
 
 
 def test_the_lessons_file_in_the_shared_block_shape_joins_a_run_of_list_lines():
-    got = web.lesson_content("# Lessons\n## One\n- a\n* b\nwords\n- c\n")
+    got = web.lesson_content("# Lessons\n\n## One\n- a\n* `b`\n\nwords\n\n- c\n")
     assert got == [
         {"type": "heading", "level": 2, "text": "One"},
         {"type": "list", "ordered": False, "items": ["a", "b"]},
         {"type": "paragraph", "text": "words"},
         {"type": "list", "ordered": False, "items": ["c"]},
     ]
+
+
+def test_the_mails_button_opens_its_newsletter_on_a_phone_and_in_a_browser(env):
+    s, db, _ = env
+    run = "1767336000-4307"
+    sweep.store_pass(db, record(run, report={"date": "2026-01-02", "headline": "That morning"}))
+    client = TestClient(create_app(s, db))
+    link = mail.open_link(s.common, f"/newsletters/{run}", f"newsletters/{run}")
+    link = link[link.index("/open?") :]
+    iphone = {"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)"}
+    got = client.get(link, headers=iphone, follow_redirects=False)
+    assert got.status_code == 302
+    assert got.headers["location"] == f"prwatch://open?path=newsletters%2F{run}"
+    got = client.get(link, follow_redirects=False)
+    assert got.headers["location"] == f"/newsletters/{run}"
+    assert "That morning" in client.get(link).text
+    for to in ("https://elsewhere.example/", "//elsewhere.example/", ""):
+        assert client.get("/open", params={"to": to}, follow_redirects=False).status_code == 400
 
 
 def test_a_failed_sweep_is_in_the_metrics(env):

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prwatch import config, web
 from prwatch.db import open_db
-from prwatch.web import create_app
+from prwatch.web import NO_NEWSLETTER, create_app
 
 FIXTURES = Path(__file__).parent / "fixtures" / "phone"
 NEXT = dt.datetime(2026, 1, 3, 7, 15, tzinfo=dt.timezone.utc)
@@ -228,7 +228,7 @@ def test_a_missing_newsletter_and_a_bad_page_are_errors_in_the_phone_shape(made)
     client, db = made
     seed(db)
     missing = client.get("/api/v1/newsletters/nope")
-    assert (missing.status_code, missing.json()) == (404, {"error": "No newsletter by that id."})
+    assert (missing.status_code, missing.json()) == (404, {"error": NO_NEWSLETTER})
     bad = client.get("/api/v1/history?page=0")
     assert bad.status_code == 400 and "error" in bad.json()
     assert client.get("/api/v1/history?page=2").json()["items"] == []
