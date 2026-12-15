@@ -20,7 +20,7 @@ click==8.5.1
     # via
     #   apprise
     #   uvicorn
-croniter==7.0.0
+croniter==8.0.0
     # via fieldkit
 fastapi==0.168.0
     # via
