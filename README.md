@@ -109,7 +109,7 @@ Alert on its age. A refused commit message is not a failure.
 Sent to the phone app when Apple's push settings are there (`APNS_KEY_ID`, `APNS_TEAM_ID`,
 `APNS_PRIVATE_KEY`, `APNS_TOPIC`), and to any channel in `APPRISE_URLS`:
 
-- a run of the app crashed: at once;
+- a run of the app crashed: at once, then quietly at most once a day until a run has worked;
 - two runs in a row read nothing at all: once, until a run has worked;
 - the same source has failed for three days: once, until it has worked.
 
