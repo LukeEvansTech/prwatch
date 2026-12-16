@@ -5,6 +5,7 @@
 import json
 import sqlite3
 import threading
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -138,7 +139,7 @@ def test_one_failed_run_that_recovers_sends_nothing_and_two_in_a_row_send_one(en
     assert sent == [
         (
             "Problem: the sweep failed",
-            "Reason: no source could be read. No more alerts about this until a sweep has worked.",
+            "Reason: 2 of its 2 sources failed. No more alerts about this until a sweep has worked.",
         )
     ]
     outage(True)
@@ -181,6 +182,31 @@ def test_a_crash_is_told_at_once_by_its_type_alone(env, sent, monkeypatch, where
     state["open"], state["logs"] = None, False
     sweep.run(db, s)  # one failed run, whatever crashed before it
     assert len(sent) == 1
+
+
+def test_a_day_of_crashes_is_told_once_and_again_after_a_good_run(env, sent, monkeypatch):
+    s, db, _ = env
+    clock = {"now": datetime(2026, 1, 1)}
+    monkeypatch.setattr(runs, "now", lambda: clock["now"].strftime(runs.FORMAT))
+
+    def sweeps(n, crash):
+        for _ in range(n):
+            with monkeypatch.context() as m:
+                if crash:
+                    m.setattr(sweep.runs, "source", lambda *_a: 1 / 0)
+                    with pytest.raises(ZeroDivisionError):
+                        sweep.run(db, s)
+                else:
+                    sweep.run(db, s)
+            clock["now"] += timedelta(minutes=15)
+        titles = [title for title, _ in sent]
+        sent.clear()
+        return titles
+
+    assert sweeps(96, crash=True) == ["Problem: the sweep crashed"]  # every run of one UTC day
+    assert sweeps(4, crash=True) == ["Problem: the sweep is still crashing"]
+    assert not sweeps(1, crash=False)
+    assert sweeps(2, crash=True) == ["Problem: the sweep crashed"]
 
 
 def test_an_outcome_that_cannot_be_read_leaves_the_pull_request_open(env):

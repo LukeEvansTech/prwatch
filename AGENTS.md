@@ -19,7 +19,7 @@ what it shows and how to run it; this file holds what the code does not say.
 
 - **It alerts only about itself.** The sweep's own repository mails and alerts about pull
   requests; this app only shows them. Its own `Problem:` alerts are fieldkit's: a run that
-  crashed, at once; runs that read nothing, from the second in a row (fieldkit's own rule is the
+  crashed, at once and then once a day; runs that read nothing, from the second in a row (fieldkit's own rule is the
   first, and one GitHub outage must stay silent); a source that has failed for three days. So
   there is no `seen` table, no Notifications tab, no `--no-notify` and no `push-test`. When
   alerts about pull requests move here, those four arrive together.

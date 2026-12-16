@@ -319,11 +319,9 @@ def _run(db: DB, s: Settings, trigger: str) -> int:
                 continue
             runs.source(db, run_id, name, count, None, time.monotonic() - began, partial)
             read = True
-        runs.finish(db, run_id, common=s.common if read else None)
-        # Given common, finish tells of the first failed run and may quote a source's error. Here
-        # a failed run that the next one puts right is silent, and the reason is fixed words.
-        if not read and _failed_before(db, run_id):
-            notify.failed(db, s.common, "no source could be read")
+        # Given common, finish tells of a failed run. One that the next run puts right is silent.
+        tell = read or _failed_before(db, run_id)
+        runs.finish(db, run_id, common=s.common if tell else None)
     except Exception as e:
         notify.crashed(db, s.common, e)
         if run_id:
