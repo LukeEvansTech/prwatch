@@ -104,6 +104,18 @@ While the three settings are there, `/metrics` also carries
 branches and failed at none (0 until it has, and again after a restart until the next sweep).
 Alert on its age. A refused commit message is not a failure.
 
+## Alerts about the app itself
+
+Sent to the phone app when Apple's push settings are there (`APNS_KEY_ID`, `APNS_TEAM_ID`,
+`APNS_PRIVATE_KEY`, `APNS_TOPIC`), and to any channel in `APPRISE_URLS`:
+
+- a run of the app crashed: at once;
+- two runs in a row read nothing at all: once, until a run has worked;
+- the same source has failed for three days: once, until it has worked.
+
+One failed run that the next puts right sends nothing. An alert that arrived nowhere is
+tried again at the next failure.
+
 ## Run it
 
 ```sh
