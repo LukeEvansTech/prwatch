@@ -386,7 +386,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     # a global, so every page shows Sign out: the shared Runs and error pages too
     tpl.env.globals["sign_out_url"] = s.common.sign_out_url
     design.mount(app)
-    mail.open_page(app, tpl)  # the newsletter mail's Open in PRwatch button
+    # the newsletter mail's Open in PRwatch button; the phone app opens it from 0.5.0
+    mail.open_page(app, tpl, db=db, since="0.5.0")
 
     def delegations() -> list:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
