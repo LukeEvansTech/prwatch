@@ -14,7 +14,7 @@ import re
 import time
 from typing import Callable
 
-from fieldkit import runs
+from fieldkit import notify, runs
 from fieldkit.db import DB
 
 from . import github, logs, opener
@@ -285,8 +285,19 @@ def start(db: DB, s: Settings, trigger: str = "manual") -> bool | str:
     return runs.begin(db, lambda t: run(db, s, t) > 0, trigger)
 
 
+def _failed_before(db: DB, run_id: int) -> bool:
+    """Whether the run before this one read nothing either. One a restart cut off says nothing
+    either way, and one with an error of its own crashed, which has been told."""
+    row = db.one(
+        "SELECT status, error FROM runs WHERE id < ? AND status != 'interrupted'"
+        " ORDER BY id DESC LIMIT 1",
+        run_id,
+    )
+    return row is not None and row["status"] == "failed" and row["error"] is None
+
+
 def _run(db: DB, s: Settings, trigger: str) -> int:
-    run_id = runs.start(db, trigger)
+    run_id, read = 0, False
     jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
         (f"github:{o}", lambda o=o: read_owner(db, s, o)) for o in s.owners  # type: ignore[misc]
     ]
@@ -296,6 +307,7 @@ def _run(db: DB, s: Settings, trigger: str) -> int:
     if s.recommend:
         jobs.append(("recommendations", lambda: read_recommendations(db, s)))
     try:
+        run_id = runs.start(db, trigger)
         for name, job in jobs:
             began = time.monotonic()
             try:
@@ -306,8 +318,15 @@ def _run(db: DB, s: Settings, trigger: str) -> int:
                 runs.source(db, run_id, name, error=_why(e), seconds=time.monotonic() - began)
                 continue
             runs.source(db, run_id, name, count, None, time.monotonic() - began, partial)
-        runs.finish(db, run_id)
+            read = True
+        runs.finish(db, run_id, common=s.common if read else None)
+        # Given common, finish tells of the first failed run and may quote a source's error. Here
+        # a failed run that the next one puts right is silent, and the reason is fixed words.
+        if not read and _failed_before(db, run_id):
+            notify.failed(db, s.common, "no source could be read")
     except Exception as e:
-        runs.finish(db, run_id, status="failed", error=_why(e))
+        notify.crashed(db, s.common, e)
+        if run_id:
+            runs.finish(db, run_id, status="failed", error=_why(e))
         raise
     return run_id

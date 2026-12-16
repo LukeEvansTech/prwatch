@@ -3,12 +3,13 @@
 # pylint: disable=unused-argument
 
 import json
+import sqlite3
 import threading
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from fieldkit import mail, net, runs
+from fieldkit import mail, net, notify, runs
 from fieldkit.pages import ago
 from prwatch import config, github, recs, sweep, web
 from prwatch.db import open_db
@@ -37,9 +38,6 @@ def record(run="run-1", actions=None, report=None):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    for name in list(__import__("os").environ):
-        if name.startswith("PRWATCH_") or name in ("APPRISE_URLS", "APP_VERSION"):
-            monkeypatch.delenv(name)
     monkeypatch.setenv("PRWATCH_DATA", str(tmp_path))
     monkeypatch.setenv("PRWATCH_OWNERS", OWNER)
     monkeypatch.setenv("PRWATCH_GITHUB_TOKEN_ACME", "t" * 8)  # not a real token's shape
@@ -109,6 +107,80 @@ def test_a_failed_read_closes_nothing_and_is_not_a_success(env):
     assert states(db) == {1: "open", 2: "open"}
     assert db.one("SELECT status FROM runs WHERE id = ?", run_id)["status"] == "partial"
     assert runs.last_success(db, sweep.DELIVERED) == before
+
+
+@pytest.fixture(name="sent")
+def fixture_sent(monkeypatch):
+    """The alerts that left, as (title, body), with Apple stubbed and one phone's answer."""
+    out = []
+
+    def send(urls, title, body, *args, **kwargs):
+        out.append((title, body))
+        return "sent", True
+
+    monkeypatch.setattr(notify, "_send", send)
+    return out
+
+
+def test_one_failed_run_that_recovers_sends_nothing_and_two_in_a_row_send_one(env, sent):
+    s, db, state = env
+    github_up = state["open"]
+
+    def outage(down):
+        state["open"], state["logs"] = (None, False) if down else (github_up, True)
+        return db.one("SELECT status FROM runs WHERE id = ?", sweep.run(db, s))["status"]
+
+    assert [outage(d) for d in (True, False, True, False)] == ["failed", "success"] * 2
+    assert not sent
+    outage(True)
+    runs.start(db)  # a restart cut this one off: it says nothing about the sources
+    outage(True)
+    assert sent == [
+        (
+            "Problem: the sweep failed",
+            "Reason: no source could be read. No more alerts about this until a sweep has worked.",
+        )
+    ]
+    outage(True)
+    assert len(sent) == 1
+    outage(False)
+    outage(True)
+    outage(True)
+    assert len(sent) == 2
+
+
+def test_github_alone_failing_is_told_once_on_the_third_day(env, sent):
+    s, db, state = env
+    sweep.run(db, s)
+    db.run("UPDATE runs SET started = datetime('now', '-7 days')")
+    state["open"] = None
+    for days in (4, 2):  # two apart: a clock change can put two a day apart on one date
+        run_id = sweep.run(db, s)
+        db.run("UPDATE runs SET started = datetime('now', ?) WHERE id = ?", f"-{days} days", run_id)
+    assert not sent
+    sweep.run(db, s)
+    sweep.run(db, s)
+    assert [title for title, _ in sent] == [f"Problem: github:{OWNER} has failed for 3 days"]
+
+
+@pytest.mark.parametrize("where", ["start", "source"])
+def test_a_crash_is_told_at_once_by_its_type_alone(env, sent, monkeypatch, where):
+    s, db, state = env
+
+    def full(*_a, **_k):
+        raise sqlite3.OperationalError("disk full at /secret/path")
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.runs, where, full)
+        with pytest.raises(sqlite3.OperationalError):
+            sweep.run(db, s)
+    assert sent == [("Problem: the sweep crashed", "OperationalError")]
+    assert [r["status"] for r in db.all("SELECT status FROM runs")] == ["failed"] * (
+        where == "source"
+    )
+    state["open"], state["logs"] = None, False
+    sweep.run(db, s)  # one failed run, whatever crashed before it
+    assert len(sent) == 1
 
 
 def test_an_outcome_that_cannot_be_read_leaves_the_pull_request_open(env):

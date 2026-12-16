@@ -17,9 +17,12 @@ what it shows and how to run it; this file holds what the code does not say.
 
 ## Different from the other fieldkit apps, on purpose
 
-- **It sends nothing.** The sweep's own repository mails and alerts; this app only shows. So
-  there is no `seen` table, no `notify` call, no Notifications tab, no `--no-notify` and no
-  `push-test`. When alerts move here, all five arrive together.
+- **It alerts only about itself.** The sweep's own repository mails and alerts about pull
+  requests; this app only shows them. Its own `Problem:` alerts are fieldkit's: a run that
+  crashed, at once; runs that read nothing, from the second in a row (fieldkit's own rule is the
+  first, and one GitHub outage must stay silent); a source that has failed for three days. So
+  there is no `seen` table, no Notifications tab, no `--no-notify` and no `push-test`. When
+  alerts about pull requests move here, those four arrive together.
 - **One write outside its database:** `opener.py`, with its own token and its own gauge,
   `prwatch_open_last_success_timestamp_seconds`.
 - **Reads are `github.py`, `logs.py` and `recs.py`**, not one `sources.py`; nothing is judged,
