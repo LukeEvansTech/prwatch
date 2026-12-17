@@ -11,6 +11,7 @@ from collections import Counter
 from fieldkit import pages
 from fieldkit.db import DB, fingerprint
 
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
 DECISIONS_TITLE = "Needs your decision"
@@ -173,6 +174,19 @@ def outcome(i: dict) -> tuple[str, str]:
     return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
 
 
+def loop_replies(report: dict, time: str) -> dict:
+    """The last pass's needs entries keyed rec-<issue>[-<n>], as (why, pass time) by the
+    target the Delegate button sends for that recommendation."""
+    out = {}
+    for n in report.get("needs_you") or []:
+        m = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", str(n.get("key") or ""))
+        repo = str(n.get("repo") or "")
+        if m and REPO.fullmatch(repo) and n.get("why"):
+            key = f"rec-{m[2]}" if m[2] else "rec"
+            out[(repo.lower(), int(m[1]), key)] = (str(n["why"]), time)
+    return out
+
+
 def action_replies(db: DB) -> dict:
     """What the loop last said in an action's reason that opens "rec-<n>", as (why, time) by the
     Delegate button's target: a pass can decline a recommendation without raising a need."""
@@ -202,7 +216,7 @@ def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[s
             blocked.add((repo.lower(), number, "rec" + suffix))
             report = f"rec-{number}{suffix}"
             blocked.add(("", 0, report))
-            if suffix:
+            if suffix or not any(d["n"] == number for d in sections):
                 blocked.add((repo.lower(), number, report))
     return blocked
 
@@ -219,12 +233,23 @@ def withdraw_ambiguous(c: sqlite3.Connection, survey: list[dict] | None = None) 
     """Check existing handovers at upgrade too, before the first successful sweep."""
     if not c.execute("SELECT 1 FROM delegations WHERE key LIKE 'rec%' LIMIT 1").fetchone():
         return
+    row = c.execute("SELECT value FROM kv WHERE key = 'renames'").fetchone()
+    renames = json.loads(row["value"]) if row else {}
     for i in cached_issues(c) if survey is None else survey:
         if i["kind"] == "issue" and i["state"] == "open":
+            repo = renames.get(i["repo"].lower(), i["repo"])
             c.executemany(
                 "DELETE FROM delegations WHERE repo = ? AND pr = ? AND key = ?",
-                blocked_targets(i["repo"], i["number"], decisions(i["body"], i["repo"])),
+                blocked_targets(repo, i["number"], decisions(i["body"], repo)),
             )
+
+
+def blocked_report_targets(db: DB, renames: dict) -> set[tuple[str, int, str]]:
+    blocked: set[tuple[str, int, str]] = set()
+    for i in recommendations(db)["waiting"]:
+        repo = renames.get(i["repo"].lower(), i["repo"])
+        blocked.update(blocked_targets(repo, i["number"], i["decisions"]))
+    return blocked
 
 
 def current_sections(c: sqlite3.Connection, repo: str, number: int, n: int) -> list[dict]:
@@ -282,7 +307,8 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
             if d.get("duplicate") or not d["n"]:
                 continue
             c.execute(
-                "UPDATE settled SET decision_id = ?1, time = COALESCE(pending_time, time), pending_time = NULL "
+                "UPDATE settled SET decision_id = ?1, time = COALESCE(pending_time, time), "
+                "verified_loop_time = COALESCE(pending_time, time), pending_time = NULL "
                 "WHERE repo = ?2 AND pr = ?3 AND n = ?4 AND decision_id IS NOT ?1 "
                 "AND (pending_time IS NOT NULL OR decision_id IS NULL) "
                 "AND julianday(COALESCE(pending_time, time)) > julianday(?5) "
@@ -302,7 +328,10 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     settled = {(r["repo"].lower(), r["pr"], r["n"]): r for r in db.all("SELECT * FROM settled")}
     withdrawn = {
         (r["repo"].lower(), r["pr"], r["n"], r["decision_id"])
-        for r in db.all("SELECT * FROM put_backs")
+        for r in db.all(
+            "SELECT b.* FROM put_backs b JOIN settled s USING (repo, pr, n) "
+            "WHERE julianday(b.time) >= julianday(COALESCE(s.pending_time, s.time))"
+        )
     }
     marked = []
     for i in waiting:

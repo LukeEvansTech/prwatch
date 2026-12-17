@@ -8,8 +8,6 @@ from pathlib import Path
 from fieldkit import runs
 from fieldkit.db import DB, KV, add_column
 
-from .recs import withdraw_ambiguous
-
 SCHEMA = runs.SCHEMA + KV + """
 -- Every pull request ever seen, open or not. state: open, merged, closed.
 CREATE TABLE IF NOT EXISTS prs (
@@ -111,7 +109,7 @@ def migrate(c: sqlite3.Connection) -> None:
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):
         c.execute("UPDATE settled SET pending_time = time WHERE decision_id IS NULL")
-    withdraw_ambiguous(c)
+    add_column(c, "settled", "verified_loop_time", "TEXT")
 
 
 def open_db(path: Path) -> DB:

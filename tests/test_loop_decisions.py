@@ -284,3 +284,99 @@ def test_zero_is_not_a_whole_issue_delegation(survey):
     first, zero = client.get("/api/v1/recommendations").json()["decisions"]
     assert first["delegate"] and not zero["delegate"] and not zero["done"]
     assert 'action="/delegate"' not in client.get("/recommendations/" + zero["id"]).text
+
+
+def test_search_hit_must_be_confirmed_against_current_issue(monkeypatch):
+    result = {
+        "repository_url": "https://api.github.com/repos/acme/shop",
+        "number": 5,
+        "state": "open",
+        "body": "## 2. Intermediate",
+        "title": "Title",
+        "html_url": "https://github.com/acme/shop/issues/5",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "labels": [{"name": "survey"}],
+    }
+
+    def get(path, token, **params):
+        assert token == "token"
+        if path == "search/issues":
+            return {"items": [result] if "is:issue" in params["q"] else []}
+        assert path == "repos/acme/shop/issues/5"
+        return {**result, "body": "## 2. Final", "updated_at": "2026-01-03T00:00:00Z"}
+
+    monkeypatch.setattr(sweep.github, "_get", get)
+    issue = sweep.github.marked("acme", "survey", "token")[0]
+    assert issue["body"] == "## 2. Final"
+    assert issue["updated"] == "2026-01-03T00:00:00Z"
+
+
+def test_an_older_unseen_pass_cannot_replace_a_verified_one(survey):
+    s, db, item, _ = survey
+    item["updated"] = "2026-01-03T00:00:00Z"
+    sweep.store_pass(db, loop_done("fresh", "2026-01-04T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    item.update(body=BODY + "Previous text", updated="2026-01-01T00:00:00Z")
+    sweep.store_pass(db, loop_done("late", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert not web.recommendations(db)["done"]
+    item.update(body=BODY, updated="2026-01-03T00:00:00Z")
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["done"][0]["closed"] == "2026-01-04T00:00:00Z"
+
+
+def test_renamed_survey_keeps_withdrawal_and_removes_obsolete_delegation(survey, monkeypatch):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("first", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    section = web.recommendations(db)["waiting"][0]["decisions"][1]
+    create_app(s, db).state.settle(item["repo"], 5, 2, section["decision_id"], undo=True)
+    db.run("INSERT INTO delegations VALUES ('acme/shop', 5, 'rec-2', '2099-01-01')")
+    db.run(
+        "INSERT INTO prs (repo, number, title, author, url, created, updated, state, first_seen, "
+        "last_seen) VALUES ('acme/shop', 1, 'test', 'me', '', '', '', 'open', '', '')"
+    )
+    monkeypatch.setattr(
+        sweep.github, "pull", lambda *a: {"repo": "acme/store", "state": "open", "head_sha": "1"}
+    )
+    sweep.read_owner(db, s, "acme")
+    item["body"] = BODY.replace("## 1.", "## 2.")
+    sweep.read_recommendations(db, s)
+    assert not db.all("SELECT * FROM delegations")
+    item.update(repo="acme/store", body=BODY)
+    sweep.store_pass(db, loop_done("late", "2026-01-05T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert not web.recommendations(db)["done"]
+
+
+def test_new_unverified_pass_deserves_a_warning_after_put_back(survey):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("first", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    section = web.recommendations(db)["waiting"][0]["decisions"][1]
+    create_app(s, db).state.settle(item["repo"], 5, 2, section["decision_id"], undo=True)
+    item["updated"] = "2099-01-06T00:00:00Z"
+    sweep.store_pass(db, loop_done("later", "2099-01-05T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["waiting"][0]["decisions"][1].get("review")
+
+
+def test_whole_issue_report_keys_respect_repo_and_disabled_survey(survey, monkeypatch):
+    s, db, _, _ = survey
+    sweep.read_recommendations(db, s)
+    needs = [{"repo": "acme/shop", "pr": 5, "key": "rec-5"}, {"repo": "acme/other", "key": "rec-5"}]
+    db.run("INSERT INTO passes VALUES ('r','2026-01-03',?)", json.dumps({"needs_you": needs}))
+    db.run("INSERT INTO delegations VALUES ('acme/shop',5,'rec-5','2099-01-01')")
+    client = TestClient(create_app(s, db))
+    first, other = client.get("/api/v1/needs").json()["needs_you"]
+    assert not first["delegate"] and other["delegate"]["repo"] == "acme/other"
+    assert not client.get("/delegations").json()
+    assert client.post("/api/v1/delegate", json=needs[0]).status_code == 404
+    body = {k: other["delegate"][k] for k in ("repo", "pr", "key")}
+    assert client.post("/api/v1/delegate", json=body).status_code == 200
+    sweep.read_recommendations(db, s)
+    assert [r["repo"] for r in client.get("/delegations").json()] == ["acme/other"]
+    monkeypatch.delenv("PRWATCH_RECOMMEND")
+    disabled = TestClient(create_app(config.load(), db))
+    assert disabled.get("/api/v1/needs").json()["needs_you"][0]["delegate"]

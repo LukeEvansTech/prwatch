@@ -110,6 +110,14 @@ def _renamed(db: DB, old: str, new: str) -> None:
     db.put("renames", {**names, old.lower(): new})
     with db.tx() as c:
         c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
+        c.execute(
+            "INSERT INTO put_backs SELECT ?, pr, n, decision_id, time FROM put_backs WHERE repo = ? "
+            "ON CONFLICT DO UPDATE SET time = excluded.time "
+            "WHERE julianday(excluded.time) > julianday(put_backs.time)",
+            (new, old),
+        )
+        c.execute("DELETE FROM put_backs WHERE repo = ?", (old,))
+        c.execute("UPDATE OR IGNORE settled SET repo = ? WHERE repo = ?", (new, old))
         # Where both names hold the same delegation, the newer press is the one kept.
         c.execute(
             "DELETE FROM delegations WHERE repo = ? AND EXISTS (SELECT 1 FROM delegations d"
@@ -193,7 +201,8 @@ def store_pass(db: DB, rec: dict) -> bool:
                 "INSERT INTO settled (repo, pr, n, time, pending_time) VALUES (?, ?, ?, ?, ?4) "
                 "ON CONFLICT(repo, pr, n) DO UPDATE SET "
                 "pending_time = excluded.time "
-                "WHERE julianday(excluded.time) > COALESCE(julianday(settled.pending_time), 0)",
+                "WHERE julianday(excluded.time) > COALESCE(julianday(settled.pending_time), "
+                "julianday(settled.verified_loop_time), 0)",
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(
@@ -272,6 +281,8 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
         if not s.token(owner):
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
+    renames = db.get("renames", {})
+    items = [{**i, "repo": renames.get(i["repo"].lower(), i["repo"])} for i in items]
     with db.tx() as c:
         c.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",

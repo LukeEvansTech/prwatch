@@ -34,15 +34,17 @@ from .recs import (
     PAGE,
     PROCESSED_TITLE,
     PUT_BACK,
+    REPO,
     STATE_TONES,
     WAITING_TITLE,
     WHAT,
     action_replies,
-    blocked_targets,
+    blocked_report_targets,
     current_sections,
     delegated_text,
     done_json,
     label_word,
+    loop_replies,
     mark_done,
     outcome,
     put_back,
@@ -52,6 +54,7 @@ from .recs import (
     said,
     source_words,
     whole_issue,
+    withdraw_ambiguous,
 )
 
 HERE = Path(__file__).parent
@@ -115,7 +118,6 @@ def action_word(action: str) -> str:
 
 # The only shapes a delegation can take.
 KEY = re.compile(r"[a-z0-9-]{1,80}")
-REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PULL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
 )
@@ -175,6 +177,12 @@ def target(item: dict) -> dict | None:
     link = PULL.fullmatch(str(item.get("url") or ""))
     if named and link and (link[1].lower(), int(link[2])) != (repo.lower(), pr):
         return None
+    report = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", key)
+    if report and REPO.fullmatch(repo) and not link and int(report[1]) > 0:
+        if not named or pr == int(report[1]):
+            # Unlike generic needs, the report key names the issue even without a pr field.
+            pr, named = int(report[1]), True
+            key = f"rec-{int(report[2])}" if report[2] else "rec"
     if not named:
         repo, pr = (link[1], int(link[2])) if link else ("", 0)
     if not KEY.fullmatch(key):
@@ -207,19 +215,6 @@ def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict
     return b
 
 
-def loop_replies(report: dict, time: str) -> dict:
-    """The last pass's needs entries keyed rec-<issue>[-<n>], as (why, pass time) by the
-    target the Delegate button sends for that recommendation."""
-    out = {}
-    for n in report.get("needs_you") or []:
-        m = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", str(n.get("key") or ""))
-        repo = str(n.get("repo") or "")
-        if m and REPO.fullmatch(repo) and n.get("why"):
-            key = f"rec-{m[2]}" if m[2] else "rec"
-            out[(repo.lower(), int(m[1]), key)] = (str(n["why"]), time)
-    return out
-
-
 def replies_for(db: DB) -> dict:
     """Every reply the loop gave about a recommendation; the last pass's needs win."""
     return {**action_replies(db), **loop_replies(*latest_report(db))}
@@ -248,7 +243,7 @@ def delegable(db: DB, s: Settings, renames: dict) -> set:
     def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
         return renames.get(repo.lower(), repo).lower(), number, key
 
-    report, _ = latest_report(db)
+    report, _ = latest_report(db, bool(s.recommend))
     found = [target(n) for n in report.get("needs_you") or []]
     found += [pr_target(r) for r in open_prs(db)]
     for i in recommendations(db, bool(s.recommend))["waiting"]:
@@ -297,18 +292,15 @@ def lesson_content(text: str) -> list[dict]:
     return [b for b in markdown.plain(markdown.blocks(text)) if b.get("level") != 1]
 
 
-def latest_report(db: DB) -> tuple[dict, str]:
+def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
     row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
     if not row:
         return {}, ""
     report = json.loads(row["report"])
     needs = [n for n in report.get("needs_you") or [] if str(n.get("key")).startswith("rec")]
-    if needs:
+    if needs and configured:
         renames = db.get("renames", {})
-        blocked: set[tuple[str, int, str]] = set()
-        for i in recommendations(db)["waiting"]:
-            repo = renames.get(i["repo"].lower(), i["repo"])
-            blocked.update(blocked_targets(repo, i["number"], i["decisions"]))
+        blocked = blocked_report_targets(db, renames)
         for need in needs:
             if t := target(need):
                 repo = renames.get(t["repo"].lower(), t["repo"])
@@ -362,6 +354,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     s: Settings, opened: DB | None = None, start_scheduler: bool = False
 ) -> FastAPI:
     db = opened or open_db(s.common.db_path)
+    if s.recommend:
+        with db.tx() as c:
+            withdraw_ambiguous(c)
     app = FastAPI(
         title="prwatch",
         docs_url=None,
@@ -432,7 +427,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     app.state.delegated = delegated
 
     def counts() -> dict:
-        report, _ = latest_report(db)
+        report, _ = latest_report(db, bool(s.recommend))
         return {
             "needs": len(report.get("needs_you") or []) or None,
             "prs": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
@@ -469,7 +464,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     @app.get("/", response_class=HTMLResponse)
     def needs(request: Request):
-        report, when = latest_report(db)
+        report, when = latest_report(db, bool(s.recommend))
         return page(request, "needs.html", "needs", report=report, when=when)
 
     @app.get("/prs", response_class=HTMLResponse)
@@ -762,7 +757,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
 
     @app.get("/api/v1/needs")
     def needs_json() -> dict:
-        report, at = latest_report(db)
+        report, at = latest_report(db, bool(s.recommend))
         return {
             "published": bool(report),
             "as_of": api.iso(parse_time(at)),
