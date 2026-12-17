@@ -13,6 +13,7 @@
   <div class="item">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ d['n'] }}">{{ d["title"] }}</a></b>
+{% if d.get("review") %}<p>{{ d["review"] }}</p>{% endif %}
       {{ m.sources(d["sources"]) }}
       {% if d | said(WHAT) %}<p>{{ d | said(WHAT) }}</p>{% endif %}
       {% if d | said(BLOCKS) %}<p><b>{{ BLOCKS | label_word }}</b> {{ d | said(BLOCKS) }}</p>{% endif %}

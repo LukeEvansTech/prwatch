@@ -82,6 +82,7 @@
   <input type="hidden" name="repo" value="{{ i['repo'] }}">
   <input type="hidden" name="pr" value="{{ i['number'] }}">
   <input type="hidden" name="n" value="{{ d['n'] }}">
+  <input type="hidden" name="decision_id" value="{{ d['decision_id'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}
   {{ fkp.button(PUT_BACK if d["done"] else DONE, aria_label=(PUT_BACK if d["done"] else "Mark done") ~ ": " ~ d["title"]) }}

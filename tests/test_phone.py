@@ -550,7 +550,7 @@ def test_a_decision_can_be_marked_done_and_a_declined_one_says_why(recs):
     assert "The loop replied: not built: old node" in page and waiting not in page
 
     done = got[0]["done"]
-    assert done == {"repo": "example/garden", "pr": 40, "n": 1, "label": "Done"}
+    assert done == fixture("recommendations.json")["decisions"][0]["done"]
     assert client.post("/api/v1/recommendations/done", json=done).status_code == 400  # label
     del done["label"]
     for bad in ({**done, "n": 3}, {**done, "pr": 30}, {**done, "n": 0}):
@@ -569,8 +569,67 @@ def test_a_decision_can_be_marked_done_and_a_declined_one_says_why(recs):
     # Its own page still opens, and puts it back.
     one = client.get("/recommendations/example/garden/40/1").text
     assert "Put back" in one and 'name="key" value="rec-1"' not in one
-    form = {"repo": "example/garden", "pr": "40", "n": "1", "undo": "1", "back": "/recommendations"}
+    form = {**done, "undo": "1", "back": "/recommendations"}
     assert (
         client.post("/recommendations/done", data=form, follow_redirects=False).status_code == 303
     )
     assert len(client.get("/api/v1/recommendations").json()["decisions"]) == 2
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("Quiet the resolver logs", "Apply a different change"),
+        ("Sets one field", "Clears a field"),
+        ("commit/1a2b3c4", "commit/72af614"),
+        ("## 1.", "## 2."),
+    ],
+)
+def test_changed_decision_does_not_inherit_a_mark_or_accept_a_stale_write(recs, before, after):
+    client, db = recs
+    stored(db)
+    path = "/api/v1/recommendations"
+    done = client.get(path).json()["decisions"][0]["done"]
+    del done["label"]
+    assert (
+        f'name="decision_id" value="{done["decision_id"]}"' in client.get("/recommendations").text
+    )
+    assert client.post(path + "/done", json=done).status_code == 200
+
+    record = db.get("recommendations", {})
+    item = record["items"][0]
+    item["body"] = item["body"].replace("\n", "\r\n")
+    db.put("recommendations", record)
+    assert client.get(path).json()["decisions_text"] == "1 decision"
+    if before == "## 1.":
+        item["body"] = (
+            item["body"].replace("## 2.", "## 3.").replace(before, after).replace("## 3.", before)
+        )
+    else:
+        item["body"] = item["body"].replace(before, after)
+    db.put("recommendations", record)
+    got = client.get(path).json()
+    assert got["decisions_text"] == "2 decisions"
+    changed = next(d for d in got["decisions"] if d["done"]["n"] == 1)
+    assert changed["review"] in client.get("/recommendations").text
+    assert client.post(path + "/done", json=done).status_code == 409
+    assert client.post("/recommendations/done", data=done).status_code == 409
+    new = changed["done"]
+    del new["label"]
+    assert client.post(path + "/done", json=new).status_code == 200
+    assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 409
+    assert client.get(path).json()["decisions_text"] == "1 decision"
+
+
+def test_unverified_legacy_mark_needs_review_and_old_clients_cannot_settle_by_number(recs):
+    client, db = recs
+    stored(db)
+    db.run(
+        "INSERT INTO settled (repo, pr, n, time) VALUES ('example/garden', 40, 1, '2026-01-01T00:00:00Z')"
+    )
+    path = "/api/v1/recommendations"
+    got = client.get(path).json()
+    assert got["decisions_text"] == "2 decisions" and got["decisions"][0]["review"]
+    old = {"repo": "example/garden", "pr": 40, "n": 1}
+    assert client.post(path + "/done", json=old).status_code == 400
+    assert client.post("/recommendations/done", data=old).status_code == 409

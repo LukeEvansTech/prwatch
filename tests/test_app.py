@@ -850,7 +850,8 @@ def test_a_pass_that_finds_a_decision_already_done_settles_it_once(env, monkeypa
     s, db, state = env
     monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
     s = config.load()
-    monkeypatch.setattr(sweep.github, "marked", lambda *a: [marked_item("issue", 5, "open", BODY)])
+    item = {**marked_item("issue", 5, "open", BODY), "updated": "2026-01-01T00:00:00Z"}
+    monkeypatch.setattr(sweep.github, "marked", lambda *a: [item])
     done = {"repo": f"{OWNER}/shop", "pr": 5, "action": "done", "why": "rec-2 done: on main"}
     left = {"repo": f"{OWNER}/shop", "pr": 5, "action": "left", "why": "rec-1 not built"}
     state["passes"] = [record(actions=[done, left])]
@@ -936,3 +937,30 @@ def test_a_failed_sweep_is_in_the_metrics(env):
     got = TestClient(create_app(s, db)).get("/metrics").text
     assert 'fieldkit_run_last_status{status="failed"} 1' in got
     assert 'fieldkit_run_last_failure_timestamp_seconds{status="failed"}' in got
+
+
+def test_legacy_marks_are_bound_only_when_the_issue_predates_them(tmp_path, monkeypatch, env):
+    path = tmp_path / "legacy.sqlite"
+    with sqlite3.connect(path) as c:
+        c.execute(
+            "CREATE TABLE settled (repo TEXT COLLATE NOCASE, pr INTEGER, n INTEGER, "
+            "time TEXT, PRIMARY KEY (repo, pr, n))"
+        )
+        c.executemany(
+            "INSERT INTO settled VALUES (?, 5, ?, ?)",
+            [
+                (f"{OWNER}/shop", 1, "2026-01-03T00:00:00Z"),
+                (f"{OWNER}/shop", 2, "2026-01-01T00:00:00Z"),
+            ],
+        )
+    db = open_db(path)
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    item = {**marked_item("issue", 5, "open", BODY), "updated": "2026-01-02T00:00:00Z"}
+    monkeypatch.setattr(sweep.github, "marked", lambda *a: [item])
+    sweep.read_recommendations(db, env[0])
+    first, second = web.recommendations(db)["waiting"][0]["decisions"]
+    assert first["done"] and not second["done"] and second["review"]
+    # Once known, section identity remains bound even if a later survey repeats its timestamp.
+    item["body"] = BODY.replace("## 1. ", "## 1. Changed ")
+    sweep.read_recommendations(db, env[0])
+    assert web.recommendations(db)["count"] == 2
