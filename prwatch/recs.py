@@ -105,6 +105,14 @@ def decisions(body: str, own: str = "") -> list[dict]:
                 "sources": found,
             }
         )
+    # The loop addresses a section by number only. Duplicate numbers are readable,
+    # but disambiguating the link does not make a numbered write safe.
+    counts = Counter(d["n"] for d in out)
+    for index, d in enumerate(out):
+        d["route"] = str(d["n"])
+        if counts[d["n"]] > 1:
+            d["duplicate"] = True
+            d["route"] = f"{d['n']}-{index}-{d['decision_id']}"
     return out
 
 
@@ -121,7 +129,7 @@ def source_words(src: dict) -> dict:
 def whole_issue(i: dict) -> dict:
     """An issue with no numbered sections, as its one decision (number 0)."""
     paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
-    return {"n": 0, "title": i["title"], "paras": paras, "sources": [], "done": None}
+    return {"n": 0, "route": "0", "title": i["title"], "paras": paras, "sources": [], "done": None}
 
 
 def said(d: dict, label: str) -> str | None:
@@ -144,7 +152,7 @@ def delegated_text(when: str | None) -> str | None:
 
 def done_json(i: dict, d: dict) -> dict | None:
     """What the phone sends to mark a decision done; None for an issue with no sections."""
-    if not d["n"]:
+    if not d["n"] or d.get("duplicate"):
         return None
     return {
         "repo": i["repo"],
@@ -164,20 +172,48 @@ def outcome(i: dict) -> tuple[str, str]:
     return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
 
 
+def rec_target(i: dict, d: dict | None = None) -> dict | None:
+    """What the Delegate button sends for a survey's decision: section n of the issue, or the
+    whole issue ("rec") when it has no numbered sections."""
+    if d and d.get("duplicate"):
+        return None
+    return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
+
+
+def put_back(c: sqlite3.Connection, repo: str, number: int, n: int, decision_id: str) -> None:
+    """Withdraw this mark without losing a pending completion for a replacement."""
+    key = (repo, number, n, decision_id)
+    c.execute(
+        "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ? "
+        "AND pending_time IS NULL",
+        key,
+    )
+    c.execute(
+        "UPDATE settled SET put_back_id = decision_id, decision_id = NULL "
+        "WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+        key,
+    )
+
+
 def remember(c: sqlite3.Connection, items: list[dict]) -> None:
     """Bind a number-only legacy or loop mark only when GitHub dates the issue's last
     update strictly before the mark. A later edit or an unknown date needs review."""
     for i in items:
         if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
             continue
-        sections = decisions(i["body"], i["repo"])
-        counts = Counter(d["n"] for d in sections)
-        for d in sections:
-            if counts[d["n"]] != 1:
+        for d in decisions(i["body"], i["repo"]):
+            if d.get("duplicate"):
                 continue
+            # A Put back during an outage cancels that pass only for the section
+            # the user saw. A replacement can still claim its own completion.
             c.execute(
-                "UPDATE settled SET decision_id = ?, time = COALESCE(pending_time, time), "
-                "pending_time = NULL WHERE repo = ? AND pr = ? AND n = ? "
+                "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND put_back_id = ?",
+                (i["repo"], i["number"], d["n"], d["decision_id"]),
+            )
+            c.execute(
+                "UPDATE settled SET decision_id = ?, "
+                "time = CASE WHEN decision_id = ?1 THEN time ELSE COALESCE(pending_time, time) END, "
+                "pending_time = NULL, put_back_id = NULL WHERE repo = ? AND pr = ? AND n = ? "
                 "AND (decision_id IS NULL OR pending_time IS NOT NULL) "
                 "AND julianday(COALESCE(pending_time, time)) > julianday(?)",
                 (d["decision_id"], i["repo"], i["number"], d["n"], i["updated"]),
@@ -194,15 +230,14 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     marked = []
     for i in waiting:
         i["decisions"] = decisions(i["body"], i["repo"])
-        counts = Counter(d["n"] for d in i["decisions"])
         for d in i["decisions"]:
+            if d.get("duplicate"):
+                d["done"] = None
+                d["review"] = "This number appears more than once. Check the issue before acting."
+                continue
             row = settled.get((i["repo"].lower(), i["number"], d["n"]))
-            d["done"] = (
-                row["time"]
-                if row and counts[d["n"]] == 1 and row["decision_id"] == d["decision_id"]
-                else None
-            )
-            if row and not d["done"]:
+            d["done"] = row["time"] if row and row["decision_id"] == d["decision_id"] else None
+            if row and not d["done"] and row["put_back_id"] != d["decision_id"]:
                 d["review"] = REVIEW
             if d["done"]:
                 marked.append(

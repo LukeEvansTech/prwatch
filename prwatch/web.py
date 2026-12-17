@@ -11,7 +11,6 @@ import json
 import re
 import threading
 from pathlib import Path
-from typing import cast
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -43,7 +42,9 @@ from .recs import (
     done_json,
     label_word,
     outcome,
+    put_back,
     raised,
+    rec_target,
     recommendations,
     said,
     source_words,
@@ -183,12 +184,6 @@ def pr_target(row) -> dict | None:
     return {"repo": row["repo"], "pr": row["number"], "key": "pr"}
 
 
-def rec_target(i: dict, d: dict | None = None) -> dict:
-    """What the Delegate button sends for a survey's decision: section n of the issue, or the
-    whole issue ("rec") when it has no numbered sections."""
-    return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
-
-
 def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict | None:
     """The Delegate button for a target, as the pages draw it and the phone shows it: the
     target, the button's label and when it was last pressed. None where there is no button.
@@ -253,6 +248,16 @@ def handed(repo: str, number: str, key: str) -> tuple[str, int, str]:
     ):
         raise HTTPException(400, NOT_HANDED)
     return repo, int(number), key
+
+
+def delegable(db: DB, s: Settings) -> set:
+    """Every item a page now draws the Delegate button for."""
+    report, _ = latest_report(db)
+    found = [target(n) for n in report.get("needs_you") or []]
+    found += [pr_target(r) for r in open_prs(db)]
+    for i in recommendations(db, bool(s.recommend))["waiting"]:
+        found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
+    return {(t["repo"].lower(), t["pr"], t["key"]) for t in found if t}
 
 
 def hand_over(db: DB, repo: str, number: int, key: str) -> str:
@@ -569,14 +574,14 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         )
 
     @app.get("/recommendations/{owner}/{name}/{number}/{n}", response_class=HTMLResponse)
-    def rec(request: Request, owner: str, name: str, number: int, n: int):
+    def rec(request: Request, owner: str, name: str, number: int, n: str):
         """One decision on a page of its own: section n of an open issue, 0 being an issue
         with no numbered sections, shown whole."""
         repo = f"{owner}/{name}"
         for i in recommendations(db, bool(s.recommend))["waiting"]:
             if i["repo"].lower() != repo.lower() or i["number"] != number:
                 continue
-            found = [d for d in i["decisions"] or [whole_issue(i)] if d["n"] == n]
+            found = [d for d in i["decisions"] or [whole_issue(i)] if d["route"] == n]
             if found:
                 return page(
                     request,
@@ -596,7 +601,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     async def delegate(request: Request):
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
         back = form.get("back", "/")
-        hand_over(db, *handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", "")))
+        repo, number, key = handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", ""))
+        if key.startswith("rec-") and (repo.lower(), number, key) not in delegable(db, s):
+            raise HTTPException(404, NOT_LISTED)
+        hand_over(db, repo, number, key)
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
@@ -621,14 +629,14 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             if len(found) != 1 or not matches_fingerprint(c, decision_id, found[0]["decision_id"]):
                 raise HTTPException(409, CHANGED)
             if undo:
-                c.execute(
-                    "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
-                    (repo, number, n, decision_id),
-                )
+                put_back(c, repo, number, n, decision_id)
             else:
                 now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
                 c.execute(
-                    "INSERT OR REPLACE INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?)",
+                    # A loop completion awaiting the next survey may refer to a different section.
+                    "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
+                    "decision_id = excluded.decision_id, put_back_id = NULL",
                     (repo, number, n, now, decision_id),
                 )
 
@@ -876,10 +884,10 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             for d in i["decisions"] or [whole_issue(i)]:
                 if d["done"]:
                     continue
-                b = cast(dict, button(rec_target(i, d), when, replies))  # a decision always has one
+                b = button(rec_target(i, d), when, replies)
                 decided.append(
                     {
-                        "id": f"{i['repo']}/{i['number']}/{d['n']}",
+                        "id": f"{i['repo']}/{i['number']}/{d['route']}",
                         "title": d["title"],
                         "what": said(d, WHAT),
                         "blocks": said(d, BLOCKS),
@@ -887,7 +895,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                         "sources": [source_words(x) for x in d["sources"]],
                         "issue_url": github_url(i["url"]) or None,
                         "raised_text": raised(i),
-                        "delegated_text": b["delegated_text"],
+                        "delegated_text": b["delegated_text"] if b else None,
                         "delegate": button_json(b),
                         "done": done_json(i, d),
                         **({"review": d["review"]} if "review" in d else {}),
@@ -933,15 +941,6 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             "empty_text": recs["empty_text"],
         }
 
-    def delegable() -> set:
-        """Every item a page now draws the Delegate button for."""
-        report, _ = latest_report(db)
-        found = [target(n) for n in report.get("needs_you") or []]
-        found += [pr_target(r) for r in open_prs(db)]
-        for i in recommendations(db, bool(s.recommend))["waiting"]:
-            found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
-        return {(t["repo"].lower(), t["pr"], t["key"]) for t in found if t}
-
     @app.post("/api/v1/delegate")
     async def delegate_json(request: Request) -> dict:
         """The page's Delegate button, for an item the pages list now."""
@@ -958,7 +957,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         ):
             raise api.Problem(400, BODY)
         repo, number, key = handed(body["repo"], str(body["pr"]), body["key"])
-        if (repo.lower(), number, key) not in delegable():
+        if (repo.lower(), number, key) not in delegable(db, s):
             raise api.Problem(404, NOT_LISTED)
         when = hand_over(db, repo, number, key)
         return {"delegated_text": delegated_text(when), "message": DELEGATED}

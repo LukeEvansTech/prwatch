@@ -99,6 +99,7 @@ def migrate(c: sqlite3.Connection) -> None:
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     add_column(c, "settled", "pending_time", "TEXT")
+    add_column(c, "settled", "put_back_id", "TEXT")
 
 
 def open_db(path: Path) -> DB:

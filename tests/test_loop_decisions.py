@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 from prwatch import config, sweep, web
 from prwatch.db import open_db
 from prwatch.web import create_app
@@ -25,6 +26,7 @@ def survey(tmp_path, monkeypatch):
         "kind": "issue",
         "repo": "acme/shop",
         "number": 5,
+        "url": "https://github.com/acme/shop/issues/5",
         "state": "open",
         "created": "2026-01-01T00:00:00Z",
         "updated": "2026-01-01T00:00:00Z",
@@ -107,3 +109,62 @@ def test_loop_cannot_pick_between_repeated_section_numbers(survey, already_bound
     result = web.recommendations(db)
     assert result["count"] == 2
     assert all(d["review"] for d in result["waiting"][0]["decisions"])
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_put_back_only_cancels_a_pending_pass_for_that_decision(survey, changed):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("old", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    previous = web.recommendations(db)["waiting"][0]["decisions"][1]
+    # A newer pass arrives before the survey is available. Put back targets the cached section.
+    event = loop_done("later", "2026-01-04T00:00:00Z")
+    sweep.store_pass(db, event)
+    create_app(s, db).state.settle(item["repo"], 5, 2, previous["decision_id"], undo=True)
+    assert web.recommendations(db)["count"] == 2
+    if changed:
+        item.update(
+            body=BODY.replace("Swap the history app", "New task"), updated="2026-01-03T00:00:00Z"
+        )
+    sweep.store_pass(db, event)
+    sweep.read_recommendations(db, s)
+    result = web.recommendations(db)
+    assert [d["title"] for d in result["done"]] == (["New task"] if changed else [])
+    assert "review" not in result["waiting"][0]["decisions"][1]
+
+
+def test_ambiguous_sections_have_separate_read_only_pages(survey):
+    s, db, item, _ = survey
+    item["body"] = BODY.replace("## 1.", "## 2.")
+    sweep.read_recommendations(db, s)
+    client = TestClient(create_app(s, db))
+    first, second = client.get("/api/v1/recommendations").json()["decisions"]
+    assert first["id"] != second["id"]
+    listing = client.get("/recommendations").text
+    for entry in (first, second):
+        assert not entry["done"] and not entry["delegate"] and entry["review"]
+        link = "/recommendations/" + entry["id"]
+        assert f'href="{link}"' in listing
+        detail = client.get(link)
+        assert detail.status_code == 200 and entry["title"] in detail.text
+        for page in (listing, detail.text):
+            assert 'action="/delegate"' not in page
+            assert 'action="/recommendations/done"' not in page
+    assert client.get("/recommendations/acme/shop/5/2").status_code == 404
+    stale = {"repo": "acme/shop", "pr": 5, "key": "rec-2"}
+    assert client.post("/api/v1/delegate", json=stale).status_code == 404
+    assert client.post("/delegate", data=stale).status_code == 404
+    assert not db.all("SELECT * FROM delegations")
+
+
+def test_manual_done_on_cached_text_keeps_an_unread_replacements_completion(survey):
+    s, db, item, _ = survey
+    sweep.read_recommendations(db, s)
+    old = web.recommendations(db)["waiting"][0]["decisions"][1]
+    sweep.store_pass(db, loop_done("replacement", "2026-01-04T00:00:00Z"))
+    create_app(s, db).state.settle(item["repo"], 5, 2, old["decision_id"])
+    item.update(
+        body=BODY.replace("Swap the history app", "New task"), updated="2026-01-03T00:00:00Z"
+    )
+    sweep.read_recommendations(db, s)
+    assert [d["title"] for d in web.recommendations(db)["done"]] == ["New task"]

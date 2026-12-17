@@ -190,8 +190,9 @@ def store_pass(db: DB, rec: dict) -> bool:
             # Log pages can arrive newest first. Keep only the newest completion for
             # remember() to verify against the next successful survey read.
             c.executemany(
-                "INSERT INTO settled (repo, pr, n, time) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(repo, pr, n) DO UPDATE SET pending_time = excluded.time "
+                "INSERT INTO settled (repo, pr, n, time, pending_time) VALUES (?, ?, ?, ?, ?4) "
+                "ON CONFLICT(repo, pr, n) DO UPDATE SET "
+                "pending_time = excluded.time, put_back_id = NULL "
                 "WHERE julianday(excluded.time) > "
                 "COALESCE(julianday(settled.pending_time), julianday(settled.time), 0)",
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
