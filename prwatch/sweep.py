@@ -187,14 +187,13 @@ def store_pass(db: DB, rec: dict) -> bool:
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
             found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done"]
-            # Log pages can arrive newest first. Keep only the newest completion for
-            # remember() to verify against the next successful survey read.
+            # Log pages can arrive newest first. Compare only unverified passes.
+            # A later manual mark can belong to another version of the section.
             c.executemany(
                 "INSERT INTO settled (repo, pr, n, time, pending_time) VALUES (?, ?, ?, ?, ?4) "
                 "ON CONFLICT(repo, pr, n) DO UPDATE SET "
                 "pending_time = excluded.time, put_back_id = NULL "
-                "WHERE julianday(excluded.time) > "
-                "COALESCE(julianday(settled.pending_time), julianday(settled.time), 0)",
+                "WHERE julianday(excluded.time) > COALESCE(julianday(settled.pending_time), 0)",
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(

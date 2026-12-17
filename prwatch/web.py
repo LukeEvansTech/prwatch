@@ -37,10 +37,12 @@ from .recs import (
     STATE_TONES,
     WAITING_TITLE,
     WHAT,
-    decisions,
+    blocked_keys,
+    current_sections,
     delegated_text,
     done_json,
     label_word,
+    mark_done,
     outcome,
     put_back,
     raised,
@@ -250,22 +252,35 @@ def handed(repo: str, number: str, key: str) -> tuple[str, int, str]:
     return repo, int(number), key
 
 
-def delegable(db: DB, s: Settings) -> set:
-    """Every item a page now draws the Delegate button for."""
+def delegable(db: DB, s: Settings, renames: dict) -> set:
+    """A report cannot reinstate a delegation the current survey has withdrawn."""
+
+    def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
+        return renames.get(repo.lower(), repo).lower(), number, key
+
     report, _ = latest_report(db)
     found = [target(n) for n in report.get("needs_you") or []]
     found += [pr_target(r) for r in open_prs(db)]
+    blocked = set()
     for i in recommendations(db, bool(s.recommend))["waiting"]:
+        for key in blocked_keys(i["decisions"]):
+            blocked.add(address(i["repo"], i["number"], key))
         found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
-    return {(t["repo"].lower(), t["pr"], t["key"]) for t in found if t}
+    return {address(t["repo"], t["pr"], t["key"]) for t in found if t} - blocked
 
 
-def hand_over(db: DB, repo: str, number: int, key: str) -> str:
-    """Record that an item is the loop's to finish; pressing again moves its time. Returns the
-    time recorded."""
-    repo = db.get("renames", {}).get(repo.lower(), repo)  # an old report's name for it
+def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: bool) -> str:
+    """Check the survey and record a delegation without a sweep changing it in between."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     with db.tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        renames = db.get("renames", {})
+        repo = renames.get(repo.lower(), repo)
+        if phone or (repo and re.fullmatch(r"rec(?:-\d{1,3})?", key)):
+            if (repo.lower(), number, key) not in delegable(db, s, renames):
+                if phone:
+                    raise api.Problem(404, NOT_LISTED)
+                raise HTTPException(404, NOT_LISTED)
         c.execute(
             "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
         )
@@ -602,9 +617,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
         back = form.get("back", "/")
         repo, number, key = handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", ""))
-        if key.startswith("rec-") and (repo.lower(), number, key) not in delegable(db, s):
-            raise HTTPException(404, NOT_LISTED)
-        hand_over(db, repo, number, key)
+        hand_over(db, s, repo, number, key, phone=False)
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
@@ -612,18 +625,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         """Validate the displayed section and write against the same survey snapshot."""
         with db.tx() as c:
             c.execute("BEGIN IMMEDIATE")
-            row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
-            items = json.loads(row["value"])["items"] if row and s.recommend else []
-            found = [
-                d
-                for i in items
-                if i["kind"] == "issue"
-                and i["state"] == "open"
-                and i["repo"].lower() == repo.lower()
-                and i["number"] == number
-                for d in decisions(i["body"], i["repo"])
-                if n and d["n"] == n
-            ]
+            found = current_sections(c, repo, number, n) if s.recommend else []
             if not found:
                 raise HTTPException(404, NOT_A_DECISION)
             if len(found) != 1 or not matches_fingerprint(c, decision_id, found[0]["decision_id"]):
@@ -632,13 +634,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                 put_back(c, repo, number, n, decision_id)
             else:
                 now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
-                c.execute(
-                    # A loop completion awaiting the next survey may refer to a different section.
-                    "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
-                    "decision_id = excluded.decision_id, put_back_id = NULL",
-                    (repo, number, n, now, decision_id),
-                )
+                mark_done(c, repo, number, n, now, decision_id)
 
     app.state.settle = settle
 
@@ -957,9 +953,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         ):
             raise api.Problem(400, BODY)
         repo, number, key = handed(body["repo"], str(body["pr"]), body["key"])
-        if (repo.lower(), number, key) not in delegable(db, s):
-            raise api.Problem(404, NOT_LISTED)
-        when = hand_over(db, repo, number, key)
+        when = hand_over(db, s, repo, number, key, phone=True)
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
     @app.post("/api/v1/recommendations/done")

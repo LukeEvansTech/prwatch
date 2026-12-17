@@ -3,6 +3,7 @@ each ended. Read by the pages and the phone's JSON alike."""
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections import Counter
@@ -180,6 +181,41 @@ def rec_target(i: dict, d: dict | None = None) -> dict | None:
     return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
 
 
+def blocked_keys(sections: list[dict]) -> set[str]:
+    """A whole issue can be handed over only while it has no numbered sections."""
+    if not sections:
+        return set()
+    return {"rec"} | {f"rec-{d['n']}" for d in sections if d.get("duplicate")}
+
+
+def current_sections(c: sqlite3.Connection, repo: str, number: int, n: int) -> list[dict]:
+    """Find all matches in the same survey snapshot as the write."""
+    row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
+    items = json.loads(row["value"])["items"] if row else []
+    return [
+        d
+        for i in items
+        if i["kind"] == "issue"
+        and i["state"] == "open"
+        and i["repo"].lower() == repo.lower()
+        and i["number"] == number
+        for d in decisions(i["body"], i["repo"])
+        if n and d["n"] == n
+    ]
+
+
+def mark_done(
+    c: sqlite3.Connection, repo: str, number: int, n: int, now: str, decision_id: str
+) -> None:
+    """Keep the loop's pending completion. It may refer to a replacement section."""
+    c.execute(
+        "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
+        "decision_id = excluded.decision_id, put_back_id = NULL",
+        (repo, number, n, now, decision_id),
+    )
+
+
 def put_back(c: sqlite3.Connection, repo: str, number: int, n: int, decision_id: str) -> None:
     """Withdraw this mark without losing a pending completion for a replacement."""
     key = (repo, number, n, decision_id)
@@ -199,10 +235,16 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
     """Bind a number-only legacy or loop mark only when GitHub dates the issue's last
     update strictly before the mark. A later edit or an unknown date needs review."""
     for i in items:
-        if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
+        if i["kind"] != "issue" or i["state"] != "open":
             continue
-        for d in decisions(i["body"], i["repo"]):
-            if d.get("duplicate"):
+        sections = decisions(i["body"], i["repo"])
+        # Stop offering an earlier delegation to the loop once its key is ambiguous.
+        c.executemany(
+            "DELETE FROM delegations WHERE repo = ? AND pr = ? AND key = ?",
+            [(i["repo"], i["number"], key) for key in blocked_keys(sections)],
+        )
+        for d in sections:
+            if d.get("duplicate") or not i.get("updated"):
                 continue
             # A Put back during an outage cancels that pass only for the section
             # the user saw. A replacement can still claim its own completion.

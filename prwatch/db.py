@@ -98,7 +98,8 @@ def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
-    add_column(c, "settled", "pending_time", "TEXT")
+    if add_column(c, "settled", "pending_time", "TEXT"):
+        c.execute("UPDATE settled SET pending_time = time WHERE decision_id IS NULL")
     add_column(c, "settled", "put_back_id", "TEXT")
 
 

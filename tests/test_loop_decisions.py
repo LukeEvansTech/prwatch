@@ -168,3 +168,57 @@ def test_manual_done_on_cached_text_keeps_an_unread_replacements_completion(surv
     )
     sweep.read_recommendations(db, s)
     assert [d["title"] for d in web.recommendations(db)["done"]] == ["New task"]
+
+
+def test_replacement_receipt_can_arrive_after_a_later_manual_action(survey):
+    s, db, item, _ = survey
+    sweep.read_recommendations(db, s)
+    previous = web.recommendations(db)["waiting"][0]["decisions"][1]
+    create_app(s, db).state.settle(item["repo"], 5, 2, previous["decision_id"])
+    item.update(
+        body=BODY.replace("Swap the history app", "New task"), updated="2026-01-03T00:00:00Z"
+    )
+    sweep.store_pass(db, loop_done("delayed", "2026-01-04T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert [d["title"] for d in web.recommendations(db)["done"]] == ["New task"]
+
+
+def test_migration_preserves_unverified_completion_across_a_manual_mark(survey):
+    s, db, item, _ = survey
+    sweep.read_recommendations(db, s)
+    previous = web.recommendations(db)["waiting"][0]["decisions"][1]
+    with db.tx() as c:
+        c.execute("ALTER TABLE settled DROP COLUMN pending_time")
+        c.execute("ALTER TABLE settled DROP COLUMN put_back_id")
+        c.execute(
+            "INSERT INTO settled (repo, pr, n, time) VALUES ('acme/shop', 5, 2, '2026-01-04T00:00:00Z')"
+        )
+    db = open_db(s.common.db_path)
+    create_app(s, db).state.settle(item["repo"], 5, 2, previous["decision_id"])
+    item.update(
+        body=BODY.replace("Swap the history app", "New task"), updated="2026-01-03T00:00:00Z"
+    )
+    sweep.read_recommendations(db, s)
+    assert [d["title"] for d in web.recommendations(db)["done"]] == ["New task"]
+
+
+@pytest.mark.parametrize("key", ["rec", "rec-2"])
+def test_ambiguous_survey_withdraws_delegation_even_if_a_report_repeats_it(survey, key):
+    s, db, item, _ = survey
+    if key == "rec":
+        item["body"] = "One choice"
+    sweep.read_recommendations(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    form = {"repo": "acme/shop", "pr": 5, "key": key}
+    assert client.post("/delegate", data=form).status_code == 303
+    assert len(client.get("/delegations").json()) == 1
+    item.update(body=BODY.replace("## 1.", "## 2."), updated="")
+    sweep.read_recommendations(db, s)
+    assert client.get("/delegations").json() == []
+    assert client.post("/delegate", data=form).status_code == 404
+    db.run(
+        "INSERT INTO passes VALUES ('again', '2026-01-03', ?)", json.dumps({"needs_you": [form]})
+    )
+    assert client.post("/api/v1/delegate", json=form).status_code == 404
+    assert client.post("/delegate", data=form).status_code == 404
+    assert client.get("/delegations").json() == []
