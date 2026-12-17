@@ -37,7 +37,8 @@ from .recs import (
     STATE_TONES,
     WAITING_TITLE,
     WHAT,
-    blocked_keys,
+    action_replies,
+    blocked_targets,
     current_sections,
     delegated_text,
     done_json,
@@ -166,6 +167,8 @@ def target(item: dict) -> dict | None:
     request when the item is about one. None when the item names neither, or names one pull
     request in its fields and links to another: the report is the loop's, and a button must
     not hand over something the row does not show."""
+    if item.get("_blocked"):
+        return None
     key = str(item.get("key") or "")
     repo, pr = str(item.get("repo") or ""), item.get("pr")
     named = bool(REPO.fullmatch(repo)) and isinstance(pr, int) and 0 < pr < 10**7
@@ -217,19 +220,6 @@ def loop_replies(report: dict, time: str) -> dict:
     return out
 
 
-def action_replies(db: DB) -> dict:
-    """What the loop last said in an action's reason that opens "rec-<n>", as (why, time) by the
-    Delegate button's target: a pass can decline a recommendation without raising a need."""
-    out = {}
-    for r in db.all(
-        "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
-    ):
-        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
-        if m:
-            out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
-    return out
-
-
 def replies_for(db: DB) -> dict:
     """Every reply the loop gave about a recommendation; the last pass's needs win."""
     return {**action_replies(db), **loop_replies(*latest_report(db))}
@@ -261,12 +251,9 @@ def delegable(db: DB, s: Settings, renames: dict) -> set:
     report, _ = latest_report(db)
     found = [target(n) for n in report.get("needs_you") or []]
     found += [pr_target(r) for r in open_prs(db)]
-    blocked = set()
     for i in recommendations(db, bool(s.recommend))["waiting"]:
-        for key in blocked_keys(i["decisions"]):
-            blocked.add(address(i["repo"], i["number"], key))
         found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
-    return {address(t["repo"], t["pr"], t["key"]) for t in found if t} - blocked
+    return {address(t["repo"], t["pr"], t["key"]) for t in found if t}
 
 
 def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: bool) -> str:
@@ -276,7 +263,7 @@ def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: b
         c.execute("BEGIN IMMEDIATE")
         renames = db.get("renames", {})
         repo = renames.get(repo.lower(), repo)
-        if phone or (repo and re.fullmatch(r"rec(?:-\d{1,3})?", key)):
+        if phone or re.fullmatch(r"rec(?:-\d{1,7})?(?:-\d{1,3})?", key):
             if (repo.lower(), number, key) not in delegable(db, s, renames):
                 if phone:
                     raise api.Problem(404, NOT_LISTED)
@@ -312,7 +299,21 @@ def lesson_content(text: str) -> list[dict]:
 
 def latest_report(db: DB) -> tuple[dict, str]:
     row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
-    return (json.loads(row["report"]), row["time"]) if row else ({}, "")
+    if not row:
+        return {}, ""
+    report = json.loads(row["report"])
+    needs = [n for n in report.get("needs_you") or [] if str(n.get("key")).startswith("rec")]
+    if needs:
+        renames = db.get("renames", {})
+        blocked: set[tuple[str, int, str]] = set()
+        for i in recommendations(db)["waiting"]:
+            repo = renames.get(i["repo"].lower(), i["repo"])
+            blocked.update(blocked_targets(repo, i["number"], i["decisions"]))
+        for need in needs:
+            if t := target(need):
+                repo = renames.get(t["repo"].lower(), t["repo"])
+                need["_blocked"] = (repo.lower(), t["pr"], t["key"]) in blocked
+    return report, row["time"]
 
 
 def open_prs(db: DB) -> list:
@@ -630,10 +631,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
                 raise HTTPException(404, NOT_A_DECISION)
             if len(found) != 1 or not matches_fingerprint(c, decision_id, found[0]["decision_id"]):
                 raise HTTPException(409, CHANGED)
+            now = dt.datetime.now(dt.timezone.utc).isoformat()
             if undo:
-                put_back(c, repo, number, n, decision_id)
+                put_back(c, repo, number, n, now, decision_id)
             else:
-                now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
                 mark_done(c, repo, number, n, now, decision_id)
 
     app.state.settle = settle

@@ -189,7 +189,7 @@ def test_migration_preserves_unverified_completion_across_a_manual_mark(survey):
     previous = web.recommendations(db)["waiting"][0]["decisions"][1]
     with db.tx() as c:
         c.execute("ALTER TABLE settled DROP COLUMN pending_time")
-        c.execute("ALTER TABLE settled DROP COLUMN put_back_id")
+        c.execute("DROP TABLE put_backs")
         c.execute(
             "INSERT INTO settled (repo, pr, n, time) VALUES ('acme/shop', 5, 2, '2026-01-04T00:00:00Z')"
         )
@@ -222,3 +222,65 @@ def test_ambiguous_survey_withdraws_delegation_even_if_a_report_repeats_it(surve
     assert client.post("/api/v1/delegate", json=form).status_code == 404
     assert client.post("/delegate", data=form).status_code == 404
     assert client.get("/delegations").json() == []
+
+
+def test_lagging_search_does_not_consume_a_replacements_pass(survey):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("first", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    sweep.store_pass(db, loop_done("replacement", "2026-01-04T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["done"][0]["closed"] == "2026-01-02T00:00:00Z"
+    item.update(
+        body=BODY.replace("Swap the history app", "New task"), updated="2026-01-03T00:00:00Z"
+    )
+    sweep.read_recommendations(db, s)
+    assert [d["title"] for d in web.recommendations(db)["done"]] == ["New task"]
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_delayed_pass_cannot_overrule_put_back_but_a_later_pass_can(survey, pending):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("first", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    decision = web.recommendations(db)["waiting"][0]["decisions"][1]
+    if pending:
+        sweep.store_pass(db, loop_done("pending", "2026-01-04T00:00:00Z"))
+    create_app(s, db).state.settle(item["repo"], 5, 2, decision["decision_id"], undo=True)
+    db = open_db(s.common.db_path)
+    sweep.store_pass(db, loop_done("late", "2026-01-05T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 2
+    sweep.store_pass(db, loop_done("new", "2099-01-05T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 1
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_old_report_cannot_delegate_ambiguous_section_after_restart(survey, named):
+    s, db, item, _ = survey
+    item["body"] = BODY.replace("## 1.", "## 2.")
+    sweep.read_recommendations(db, s)
+    form = {"repo": "acme/shop" if named else "", "pr": 5 if named else 0, "key": "rec-5-2"}
+    need = {**form, "repo": "acme/shop", "title": "Already declined"}
+    db.run("INSERT INTO passes VALUES ('r', '2026-01-03', ?)", json.dumps({"needs_you": [need]}))
+    db.run("INSERT INTO delegations VALUES (?, ?, ?, '2099-01-01')", *form.values())
+    db.run("INSERT INTO delegations VALUES ('acme/shop', 5, 'rec-2', '2099-01-01')")
+    db = open_db(s.common.db_path)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    assert client.get("/delegations").json() == []
+    assert not client.get("/api/v1/needs").json()["needs_you"][0]["delegate"]
+    assert client.post("/delegate", data=form).status_code == 404
+    assert client.post("/api/v1/delegate", json=form).status_code == 404
+    sweep.read_recommendations(db, s)
+    assert not db.all("SELECT * FROM delegations")
+
+
+def test_zero_is_not_a_whole_issue_delegation(survey):
+    s, db, item, _ = survey
+    item["body"] = BODY.replace("## 2.", "## 0.")
+    sweep.read_recommendations(db, s)
+    client = TestClient(create_app(s, db))
+    first, zero = client.get("/api/v1/recommendations").json()["decisions"]
+    assert first["delegate"] and not zero["delegate"] and not zero["done"]
+    assert 'action="/delegate"' not in client.get("/recommendations/" + zero["id"]).text

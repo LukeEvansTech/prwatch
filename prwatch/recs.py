@@ -173,32 +173,66 @@ def outcome(i: dict) -> tuple[str, str]:
     return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
 
 
+def action_replies(db: DB) -> dict:
+    """What the loop last said in an action's reason that opens "rec-<n>", as (why, time) by the
+    Delegate button's target: a pass can decline a recommendation without raising a need."""
+    out = {}
+    for r in db.all(
+        "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
+    ):
+        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
+        if m:
+            out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
+    return out
+
+
 def rec_target(i: dict, d: dict | None = None) -> dict | None:
     """What the Delegate button sends for a survey's decision: section n of the issue, or the
     whole issue ("rec") when it has no numbered sections."""
-    if d and d.get("duplicate"):
+    if d and (d.get("duplicate") or (not d["n"] and "decision_id" in d)):
         return None
     return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
 
 
-def blocked_keys(sections: list[dict]) -> set[str]:
-    """A whole issue can be handed over only while it has no numbered sections."""
-    if not sections:
-        return set()
-    return {"rec"} | {f"rec-{d['n']}" for d in sections if d.get("duplicate")}
+def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[str, int, str]]:
+    """The loop also uses rec-<issue>[-<section>] on reports, sometimes without a PR field."""
+    blocked = set()
+    if sections:
+        for suffix in [""] + [f"-{d['n']}" for d in sections if d.get("duplicate") or not d["n"]]:
+            blocked.add((repo.lower(), number, "rec" + suffix))
+            report = f"rec-{number}{suffix}"
+            blocked.add(("", 0, report))
+            if suffix:
+                blocked.add((repo.lower(), number, report))
+    return blocked
+
+
+def cached_issues(c: sqlite3.Connection) -> list[dict]:
+    row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
+    if not row:
+        return []
+    items = json.loads(row["value"]).get("items") or []
+    return [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
+
+
+def withdraw_ambiguous(c: sqlite3.Connection, survey: list[dict] | None = None) -> None:
+    """Check existing handovers at upgrade too, before the first successful sweep."""
+    if not c.execute("SELECT 1 FROM delegations WHERE key LIKE 'rec%' LIMIT 1").fetchone():
+        return
+    for i in cached_issues(c) if survey is None else survey:
+        if i["kind"] == "issue" and i["state"] == "open":
+            c.executemany(
+                "DELETE FROM delegations WHERE repo = ? AND pr = ? AND key = ?",
+                blocked_targets(i["repo"], i["number"], decisions(i["body"], i["repo"])),
+            )
 
 
 def current_sections(c: sqlite3.Connection, repo: str, number: int, n: int) -> list[dict]:
     """Find all matches in the same survey snapshot as the write."""
-    row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
-    items = json.loads(row["value"])["items"] if row else []
     return [
         d
-        for i in items
-        if i["kind"] == "issue"
-        and i["state"] == "open"
-        and i["repo"].lower() == repo.lower()
-        and i["number"] == number
+        for i in cached_issues(c)
+        if i["repo"].lower() == repo.lower() and i["number"] == number
         for d in decisions(i["body"], i["repo"])
         if n and d["n"] == n
     ]
@@ -211,53 +245,50 @@ def mark_done(
     c.execute(
         "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
-        "decision_id = excluded.decision_id, put_back_id = NULL",
+        "decision_id = excluded.decision_id",
         (repo, number, n, now, decision_id),
     )
 
 
-def put_back(c: sqlite3.Connection, repo: str, number: int, n: int, decision_id: str) -> None:
-    """Withdraw this mark without losing a pending completion for a replacement."""
+def put_back(
+    c: sqlite3.Connection, repo: str, number: int, n: int, now: str, decision_id: str
+) -> None:
+    """An earlier pass cannot overrule Put back, but it may belong to a replacement."""
     key = (repo, number, n, decision_id)
+    c.execute(
+        "INSERT OR REPLACE INTO put_backs SELECT repo, pr, n, decision_id, ? FROM settled "
+        "WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+        (now, *key),
+    )
     c.execute(
         "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ? "
         "AND pending_time IS NULL",
         key,
     )
     c.execute(
-        "UPDATE settled SET put_back_id = decision_id, decision_id = NULL "
-        "WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+        "UPDATE settled SET decision_id = NULL WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
         key,
     )
 
 
 def remember(c: sqlite3.Connection, items: list[dict]) -> None:
-    """Bind a number-only legacy or loop mark only when GitHub dates the issue's last
-    update strictly before the mark. A later edit or an unknown date needs review."""
+    """A completion must be newer than both the issue and any Put back of that revision.
+    When search still shows an already verified section, leave a later pass pending."""
+    withdraw_ambiguous(c, items)
     for i in items:
-        if i["kind"] != "issue" or i["state"] != "open":
+        if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
             continue
-        sections = decisions(i["body"], i["repo"])
-        # Stop offering an earlier delegation to the loop once its key is ambiguous.
-        c.executemany(
-            "DELETE FROM delegations WHERE repo = ? AND pr = ? AND key = ?",
-            [(i["repo"], i["number"], key) for key in blocked_keys(sections)],
-        )
-        for d in sections:
-            if d.get("duplicate") or not i.get("updated"):
+        for d in decisions(i["body"], i["repo"]):
+            if d.get("duplicate") or not d["n"]:
                 continue
-            # A Put back during an outage cancels that pass only for the section
-            # the user saw. A replacement can still claim its own completion.
             c.execute(
-                "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND put_back_id = ?",
-                (i["repo"], i["number"], d["n"], d["decision_id"]),
-            )
-            c.execute(
-                "UPDATE settled SET decision_id = ?, "
-                "time = CASE WHEN decision_id = ?1 THEN time ELSE COALESCE(pending_time, time) END, "
-                "pending_time = NULL, put_back_id = NULL WHERE repo = ? AND pr = ? AND n = ? "
-                "AND (decision_id IS NULL OR pending_time IS NOT NULL) "
-                "AND julianday(COALESCE(pending_time, time)) > julianday(?)",
+                "UPDATE settled SET decision_id = ?1, time = COALESCE(pending_time, time), pending_time = NULL "
+                "WHERE repo = ?2 AND pr = ?3 AND n = ?4 AND decision_id IS NOT ?1 "
+                "AND (pending_time IS NOT NULL OR decision_id IS NULL) "
+                "AND julianday(COALESCE(pending_time, time)) > julianday(?5) "
+                "AND NOT EXISTS (SELECT 1 FROM put_backs b WHERE b.repo = ?2 AND b.pr = ?3 "
+                "AND b.n = ?4 AND b.decision_id = ?1 AND julianday(b.time) >= "
+                "julianday(COALESCE(settled.pending_time, settled.time)))",
                 (d["decision_id"], i["repo"], i["number"], d["n"], i["updated"]),
             )
 
@@ -269,6 +300,10 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
     waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
     settled = {(r["repo"].lower(), r["pr"], r["n"]): r for r in db.all("SELECT * FROM settled")}
+    withdrawn = {
+        (r["repo"].lower(), r["pr"], r["n"], r["decision_id"])
+        for r in db.all("SELECT * FROM put_backs")
+    }
     marked = []
     for i in waiting:
         i["decisions"] = decisions(i["body"], i["repo"])
@@ -277,9 +312,10 @@ def recommendations(db: DB, configured: bool = True) -> dict:
                 d["done"] = None
                 d["review"] = "This number appears more than once. Check the issue before acting."
                 continue
-            row = settled.get((i["repo"].lower(), i["number"], d["n"]))
+            key = (i["repo"].lower(), i["number"], d["n"])
+            row = settled.get(key)
             d["done"] = row["time"] if row and row["decision_id"] == d["decision_id"] else None
-            if row and not d["done"] and row["put_back_id"] != d["decision_id"]:
+            if row and not d["done"] and (*key, d["decision_id"]) not in withdrawn:
                 d["review"] = REVIEW
             if d["done"]:
                 marked.append(

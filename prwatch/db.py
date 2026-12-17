@@ -8,6 +8,8 @@ from pathlib import Path
 from fieldkit import runs
 from fieldkit.db import DB, KV, add_column
 
+from .recs import withdraw_ambiguous
+
 SCHEMA = runs.SCHEMA + KV + """
 -- Every pull request ever seen, open or not. state: open, merged, closed.
 CREATE TABLE IF NOT EXISTS prs (
@@ -76,6 +78,15 @@ CREATE TABLE IF NOT EXISTS settled (
     time TEXT NOT NULL,
     PRIMARY KEY (repo, pr, n)
 );
+-- Manual withdrawals belong to the displayed revision, even when older logs arrive late.
+CREATE TABLE IF NOT EXISTS put_backs (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    pr INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    decision_id TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (repo, pr, n, decision_id)
+);
 -- The loop's own run records (start and finish merged), kept past the log store's retention.
 CREATE TABLE IF NOT EXISTS loop_runs (
     run TEXT PRIMARY KEY,
@@ -100,7 +111,7 @@ def migrate(c: sqlite3.Connection) -> None:
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):
         c.execute("UPDATE settled SET pending_time = time WHERE decision_id IS NULL")
-    add_column(c, "settled", "put_back_id", "TEXT")
+    withdraw_ambiguous(c)
 
 
 def open_db(path: Path) -> DB:
