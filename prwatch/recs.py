@@ -3,7 +3,9 @@ each ended. Read by the pages and the phone's JSON alike."""
 
 from __future__ import annotations
 
+import hashlib
 import re
+import sqlite3
 
 from fieldkit import pages
 from fieldkit.db import DB
@@ -20,7 +22,9 @@ DONE = "Done"
 PUT_BACK = "Put back"
 MARKED = "Marked done."
 NOT_A_DECISION = "That is not a decision listed now."
-DONE_BODY = "Send an object with repo, pr and n, and nothing else."
+DONE_BODY = "Send repo, pr, n and decision_id."
+CHANGED = "This decision has changed. Reload it before marking it done or putting it back."
+REVIEW = "An earlier Done mark could not be verified. Review this decision."
 
 
 def _plain(text: str) -> str:
@@ -90,7 +94,17 @@ def decisions(body: str, own: str = "") -> list[dict]:
             label, rest = (m.group(1), m.group(2)) if m else ("", para)
             if _plain(rest):
                 paras.append((_plain(label), _plain(rest)))
-        out.append({"n": int(n), "title": _plain(title), "paras": paras, "sources": found})
+        # Include the original Markdown so a changed link counts even when its label is unchanged.
+        section = title.strip() + "\n" + text.strip().replace("\r\n", "\n")
+        out.append(
+            {
+                "n": int(n),
+                "decision_id": hashlib.sha256(section.encode()).hexdigest(),
+                "title": _plain(title),
+                "paras": paras,
+                "sources": found,
+            }
+        )
     return out
 
 
@@ -130,7 +144,15 @@ def delegated_text(when: str | None) -> str | None:
 
 def done_json(i: dict, d: dict) -> dict | None:
     """What the phone sends to mark a decision done; None for an issue with no sections."""
-    return {"repo": i["repo"], "pr": i["number"], "n": d["n"], "label": DONE} if d["n"] else None
+    if not d["n"]:
+        return None
+    return {
+        "repo": i["repo"],
+        "pr": i["number"],
+        "n": d["n"],
+        "decision_id": d["decision_id"],
+        "label": DONE,
+    }
 
 
 def outcome(i: dict) -> tuple[str, str]:
@@ -142,20 +164,35 @@ def outcome(i: dict) -> tuple[str, str]:
     return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
 
 
+def remember(c: sqlite3.Connection, items: list[dict]) -> None:
+    """Bind a number-only legacy or loop mark only when GitHub dates the issue's last
+    update strictly before the mark. A later edit or an unknown date needs review."""
+    for i in items:
+        if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
+            continue
+        for d in decisions(i["body"], i["repo"]):
+            c.execute(
+                "UPDATE settled SET decision_id = ? WHERE repo = ? AND pr = ? AND n = ? "
+                "AND decision_id IS NULL AND julianday(time) > julianday(?)",
+                (d["decision_id"], i["repo"], i["number"], d["n"], i["updated"]),
+            )
+
+
 def recommendations(db: DB, configured: bool = True) -> dict:
     """What the survey left: decisions still open, pull requests waiting, and what is done.
     With no survey configured, nothing: what an earlier survey left is no longer read."""
     got = db.get("recommendations", {}) if configured else {}
     items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
     waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
-    settled = {
-        (r["repo"].lower(), r["pr"], r["n"]): r["time"] for r in db.all("SELECT * FROM settled")
-    }
+    settled = {(r["repo"].lower(), r["pr"], r["n"]): r for r in db.all("SELECT * FROM settled")}
     marked = []
     for i in waiting:
         i["decisions"] = decisions(i["body"], i["repo"])
         for d in i["decisions"]:
-            d["done"] = settled.get((i["repo"].lower(), i["number"], d["n"]))
+            row = settled.get((i["repo"].lower(), i["number"], d["n"]))
+            d["done"] = row["time"] if row and row["decision_id"] == d["decision_id"] else None
+            if row and not d["done"]:
+                d["review"] = REVIEW
             if d["done"]:
                 marked.append(
                     {

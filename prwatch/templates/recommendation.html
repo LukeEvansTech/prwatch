@@ -6,6 +6,7 @@
   {% if d["done"] %}{{ fkp.badge(DONE, "ok", d["done"] | local) }}{% else %}{{ fkp.badge("Needs your decision", "warn") }}{% endif %}
   <span class="muted">raised {{ fkp.when(i["created"], relative=True) }} by the survey</span>
 </p>
+{% if d.get("review") %}<p>{{ d["review"] }}</p>{% endif %}
 {% if d["sources"] %}
 <section class="panel pad">
   {% for s in d["sources"] %}

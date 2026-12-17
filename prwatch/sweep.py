@@ -19,6 +19,7 @@ from fieldkit.db import DB
 
 from . import github, logs, opener
 from .config import Settings
+from .recs import remember
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -186,7 +187,7 @@ def store_pass(db: DB, rec: dict) -> bool:
     found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done" and new]
     with db.tx() as c:  # one pass is stored whole or not at all
         c.executemany(
-            "INSERT OR IGNORE INTO settled VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO settled (repo, pr, n, time) VALUES (?, ?, ?, ?)",
             [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
         )
         c.execute(
@@ -265,7 +266,12 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
         if not s.token(owner):
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
-    db.put("recommendations", {"items": items, "read": runs.now()})
+    with db.tx() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",
+            (json.dumps({"items": items, "read": runs.now()}),),
+        )
+        remember(c, items)
     return len(items), False
 
 

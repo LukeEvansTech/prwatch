@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 from fieldkit import runs
-from fieldkit.db import DB, KV
+from fieldkit.db import DB, KV, add_column
 
 SCHEMA = runs.SCHEMA + KV + """
 -- Every pull request ever seen, open or not. state: open, merged, closed.
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS loop_runs (
 
 def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
-    del c
+    add_column(c, "settled", "decision_id", "TEXT")
 
 
 def open_db(path: Path) -> DB:

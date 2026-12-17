@@ -77,6 +77,7 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                     "url": i["html_url"],
                     "state": "merged" if merged else i["state"],
                     "created": i["created_at"],
+                    "updated": i.get("updated_at"),
                     "closed": i.get("closed_at") or "",
                     "body": i.get("body") or "",
                 }

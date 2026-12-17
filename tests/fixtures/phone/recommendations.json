@@ -49,6 +49,7 @@
         "repo": "example/garden",
         "pr": 40,
         "n": 1,
+        "decision_id": "5863b70cb7dc8a2cc25d16fd37d8558ad193f59c49fb94e009defef303fcb9bc",
         "label": "Done"
       }
     },
@@ -73,6 +74,7 @@
         "repo": "example/garden",
         "pr": 40,
         "n": 2,
+        "decision_id": "e22284a12c65eb8b478d6cd2a8a499d694a29a66dbcc4432912ce27134d80fbd",
         "label": "Done"
       }
     }

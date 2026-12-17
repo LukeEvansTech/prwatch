@@ -26,6 +26,7 @@ from .db import open_db
 from .lines import action_lines, pull_lines, whose
 from .recs import (
     BLOCKS,
+    CHANGED,
     DECISIONS_TITLE,
     DONE,
     DONE_BODY,
@@ -37,6 +38,7 @@ from .recs import (
     STATE_TONES,
     WAITING_TITLE,
     WHAT,
+    decisions,
     delegated_text,
     done_json,
     label_word,
@@ -598,24 +600,37 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
-    def settle(repo: str, number: int, n: int, undo: bool = False) -> None:
-        """Mark section n of an open survey issue done (or put it back); 404 unless the pages
-        list it now."""
-        for i in recommendations(db, bool(s.recommend))["waiting"]:
-            if i["repo"].lower() != repo.lower() or i["number"] != number:
-                continue
-            if n and any(d["n"] == n for d in i["decisions"]):
+    def settle(repo: str, number: int, n: int, decision_id: str, undo: bool = False) -> None:
+        """Validate the displayed section and write against the same survey snapshot."""
+        with db.tx() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
+            items = json.loads(row["value"])["items"] if row and s.recommend else []
+            found = [
+                d
+                for i in items
+                if i["kind"] == "issue"
+                and i["state"] == "open"
+                and i["repo"].lower() == repo.lower()
+                and i["number"] == number
+                for d in decisions(i["body"], i["repo"])
+                if n and d["n"] == n
+            ]
+            if not found:
+                raise HTTPException(404, NOT_A_DECISION)
+            if len(found) != 1 or found[0]["decision_id"] != decision_id:
+                raise HTTPException(409, CHANGED)
+            if undo:
+                c.execute(
+                    "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+                    (repo, number, n, decision_id),
+                )
+            else:
                 now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
-                with db.tx() as c:
-                    c.execute(
-                        "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ?", (repo, number, n)
-                    )
-                    if not undo:
-                        c.execute(
-                            "INSERT INTO settled VALUES (?, ?, ?, ?)", (i["repo"], number, n, now)
-                        )
-                return
-        raise HTTPException(404, NOT_A_DECISION)
+                c.execute(
+                    "INSERT OR REPLACE INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?)",
+                    (repo, number, n, now, decision_id),
+                )
 
     app.state.settle = settle
 
@@ -625,7 +640,13 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         pr, n = form.get("pr", ""), form.get("n", "")
         if not re.fullmatch(r"\d{1,7}", pr) or not re.fullmatch(r"\d{1,3}", n):
             raise HTTPException(400, NOT_A_DECISION)
-        settle(form.get("repo", ""), int(pr), int(n), undo=form.get("undo") == "1")
+        settle(
+            form.get("repo", ""),
+            int(pr),
+            int(n),
+            form.get("decision_id", ""),
+            undo=form.get("undo") == "1",
+        )
         back = form.get("back", "/recommendations")
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/recommendations", status_code=303)
@@ -869,6 +890,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
                         "delegated_text": b["delegated_text"],
                         "delegate": button_json(b),
                         "done": done_json(i, d),
+                        **({"review": d["review"]} if "review" in d else {}),
                     }
                 )
         done = []
@@ -948,18 +970,19 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
             body = json.loads(await request.body())
         except ValueError as exc:
             raise api.Problem(400, DONE_BODY) from exc
+        if not isinstance(body, dict) or set(body) != {"repo", "pr", "n", "decision_id"}:
+            raise api.Problem(400, DONE_BODY)
         if (
-            not isinstance(body, dict)
-            or set(body) != {"repo", "pr", "n"}
+            not isinstance(body["decision_id"], str)
             or not isinstance(body["repo"], str)
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
             or type(body["n"]) is not int  # pylint: disable=unidiomatic-typecheck
         ):
             raise api.Problem(400, DONE_BODY)
         try:
-            app.state.settle(body["repo"], body["pr"], body["n"])
+            app.state.settle(body["repo"], body["pr"], body["n"], body["decision_id"])
         except HTTPException as exc:
-            raise api.Problem(404, NOT_A_DECISION) from exc
+            raise api.Problem(exc.status_code, exc.detail) from exc
         return {"message": MARKED}
 
     @app.get("/api/v1/lessons")
