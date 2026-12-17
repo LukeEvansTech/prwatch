@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fieldkit import api, design, guard, mail, markdown, metrics, pages, runs, scheduler
-from fieldkit.db import DB
+from fieldkit.db import DB, matches_fingerprint
 
 from . import opener, sweep
 from .config import Settings
@@ -618,7 +618,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             ]
             if not found:
                 raise HTTPException(404, NOT_A_DECISION)
-            if len(found) != 1 or found[0]["decision_id"] != decision_id:
+            if len(found) != 1 or not matches_fingerprint(c, decision_id, found[0]["decision_id"]):
                 raise HTTPException(409, CHANGED)
             if undo:
                 c.execute(

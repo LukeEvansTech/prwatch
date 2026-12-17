@@ -2,6 +2,7 @@
 phone app decodes copies of the same files."""
 
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 
@@ -619,6 +620,45 @@ def test_changed_decision_does_not_inherit_a_mark_or_accept_a_stale_write(recs, 
     assert client.post(path + "/done", json=new).status_code == 200
     assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 409
     assert client.get(path).json()["decisions_text"] == "1 decision"
+
+
+def test_previously_recorded_mark_still_hides_only_its_own_decision_and_can_be_undone(recs):
+    client, db = recs
+    stored(db)
+    section = SURVEY.split("## 1. ", 1)[1].split("## 2.", 1)[0]
+    title, body = section.split("\n", 1)
+    previous = hashlib.sha256((title.strip() + "\n" + body.strip()).encode()).hexdigest()
+    path = "/api/v1/recommendations"
+    done = client.get(path).json()["decisions"][0]["done"]
+    assert done["decision_id"] == previous
+    db.run(
+        "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?)",
+        "example/garden",
+        40,
+        1,
+        "2026-01-01T00:00:00Z",
+        previous,
+    )
+    assert [d["done"]["n"] for d in client.get(path).json()["decisions"]] == [2]
+    form = {"repo": "example/garden", "pr": 40, "n": 1, "decision_id": previous, "undo": "1"}
+    assert (
+        client.post("/recommendations/done", data=form, follow_redirects=False).status_code == 303
+    )
+    assert not db.all("SELECT * FROM settled")
+
+
+def test_even_an_exact_fingerprint_cannot_settle_a_repeated_section_number(recs):
+    client, db = recs
+    stored(db)
+    path = "/api/v1/recommendations"
+    done = client.get(path).json()["decisions"][0]["done"]
+    del done["label"]
+    record = db.get("recommendations", {})
+    record["items"][0]["body"] = SURVEY.replace("## 2.", "## 1.")
+    db.put("recommendations", record)
+    assert client.post(path + "/done", json=done).status_code == 409
+    assert client.post("/recommendations/done", data=done).status_code == 409
+    assert not db.all("SELECT * FROM settled")
 
 
 def test_unverified_legacy_mark_needs_review_and_old_clients_cannot_settle_by_number(recs):

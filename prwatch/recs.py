@@ -3,12 +3,11 @@ each ended. Read by the pages and the phone's JSON alike."""
 
 from __future__ import annotations
 
-import hashlib
 import re
 import sqlite3
 
 from fieldkit import pages
-from fieldkit.db import DB
+from fieldkit.db import DB, fingerprint
 
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
@@ -99,7 +98,7 @@ def decisions(body: str, own: str = "") -> list[dict]:
         out.append(
             {
                 "n": int(n),
-                "decision_id": hashlib.sha256(section.encode()).hexdigest(),
+                "decision_id": fingerprint(section),
                 "title": _plain(title),
                 "paras": paras,
                 "sources": found,
