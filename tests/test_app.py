@@ -914,16 +914,17 @@ def test_the_mails_button_opens_its_newsletter_on_a_phone_and_in_a_browser(env):
     link = mail.open_link(s.common, f"/newsletters/{run}", f"newsletters/{run}")
     link = link[link.index("/open?") :]
     iphone = {"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)"}
-    page, phone = f"/newsletters/{run}", f"prwatch://open?path=newsletters%2F{run}"
-    # no phone has called, then one too old for the link, then the first that opens it
-    for version, place in ((None, page), ("0.4.4", page), ("0.5.0", phone)):
+    page = f"/newsletters/{run}"
+    mobile = f"{page}?fk_open=newsletters%2F{run}"
+    # A browser can always read the newsletter even if a different phone used the API.
+    for version in (None, "0.4.4", "0.5.0"):
         if version:
             agent = {"user-agent": f"PRwatch/{version} (14; iOS 27.2)"}
             assert client.get("/api/v1/status", headers=agent).status_code == 200
         got = client.get(link, headers=iphone, follow_redirects=False)
-        assert (got.status_code, got.headers["location"]) == (302, place)
-    again = TestClient(create_app(s, db)).get(link, headers=iphone, follow_redirects=False)
-    assert again.headers["location"] == phone  # a restart keeps the version
+        assert (got.status_code, got.headers["location"]) == (302, mobile)
+    again = TestClient(create_app(s, db)).get(link, headers=iphone)
+    assert "That morning" in again.text and "prwatch://open?" in again.text
     got = client.get(link, follow_redirects=False)
     assert got.headers["location"] == page
     assert "That morning" in client.get(link).text
