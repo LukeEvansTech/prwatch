@@ -110,6 +110,14 @@ def _renamed(db: DB, old: str, new: str) -> None:
     db.put("renames", {**names, old.lower(): new})
     with db.tx() as c:
         c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
+        c.execute(
+            "INSERT INTO put_backs SELECT ?, pr, n, decision_id, time FROM put_backs WHERE repo = ? "
+            "ON CONFLICT DO UPDATE SET time = excluded.time "
+            "WHERE julianday(excluded.time) > julianday(put_backs.time)",
+            (new, old),
+        )
+        c.execute("DELETE FROM put_backs WHERE repo = ?", (old,))
+        c.execute("UPDATE OR IGNORE settled SET repo = ? WHERE repo = ?", (new, old))
         # Where both names hold the same delegation, the newer press is the one kept.
         c.execute(
             "DELETE FROM delegations WHERE repo = ? AND EXISTS (SELECT 1 FROM delegations d"
@@ -183,13 +191,20 @@ def store_pass(db: DB, rec: dict) -> bool:
         return False
     # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
     # Only a pass seen for the first time settles it, so a decision put back stays back.
-    new = not db.one("SELECT 1 FROM passes WHERE id = ?", pass_id)
-    found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done" and new]
     with db.tx() as c:  # one pass is stored whole or not at all
-        c.executemany(
-            "INSERT OR IGNORE INTO settled (repo, pr, n, time) VALUES (?, ?, ?, ?)",
-            [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
-        )
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
+            found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done"]
+            # Log pages can arrive newest first. Compare only loop passes.
+            # A later manual mark can belong to another version of the section.
+            c.executemany(
+                "INSERT INTO settled (repo, pr, n, time, pending_time) VALUES (?, ?, ?, ?, ?4) "
+                "ON CONFLICT(repo, pr, n) DO UPDATE SET "
+                "pending_time = excluded.time "
+                "WHERE julianday(excluded.time) > COALESCE(julianday(settled.pending_time), "
+                "julianday(settled.verified_loop_time), 0)",
+                [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
+            )
         c.execute(
             "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
             (pass_id, rec["_time"], report),
@@ -266,6 +281,8 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
         if not s.token(owner):
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
+    renames = db.get("renames", {})
+    items = [{**i, "repo": renames.get(i["repo"].lower(), i["repo"])} for i in items]
     with db.tx() as c:
         c.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",

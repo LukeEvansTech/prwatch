@@ -3,12 +3,15 @@ each ended. Read by the pages and the phone's JSON alike."""
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+from collections import Counter
 
 from fieldkit import pages
 from fieldkit.db import DB, fingerprint
 
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
 DECISIONS_TITLE = "Needs your decision"
@@ -104,6 +107,14 @@ def decisions(body: str, own: str = "") -> list[dict]:
                 "sources": found,
             }
         )
+    # The loop addresses a section by number only. Duplicate numbers are readable,
+    # but disambiguating the link does not make a numbered write safe.
+    counts = Counter(d["n"] for d in out)
+    for index, d in enumerate(out):
+        d["route"] = str(d["n"])
+        if counts[d["n"]] > 1:
+            d["duplicate"] = True
+            d["route"] = f"{d['n']}-{index}-{d['decision_id']}"
     return out
 
 
@@ -120,7 +131,7 @@ def source_words(src: dict) -> dict:
 def whole_issue(i: dict) -> dict:
     """An issue with no numbered sections, as its one decision (number 0)."""
     paras = [("", _plain(p)) for p in re.split(r"\n\s*\n", i["body"]) if _plain(p)]
-    return {"n": 0, "title": i["title"], "paras": paras, "sources": [], "done": None}
+    return {"n": 0, "route": "0", "title": i["title"], "paras": paras, "sources": [], "done": None}
 
 
 def said(d: dict, label: str) -> str | None:
@@ -143,7 +154,7 @@ def delegated_text(when: str | None) -> str | None:
 
 def done_json(i: dict, d: dict) -> dict | None:
     """What the phone sends to mark a decision done; None for an issue with no sections."""
-    if not d["n"]:
+    if not d["n"] or d.get("duplicate"):
         return None
     return {
         "repo": i["repo"],
@@ -163,16 +174,147 @@ def outcome(i: dict) -> tuple[str, str]:
     return i["state"].capitalize(), STATE_TONES.get(i["state"], "plain")
 
 
+def loop_replies(report: dict, time: str) -> dict:
+    """The last pass's needs entries keyed rec-<issue>[-<n>], as (why, pass time) by the
+    target the Delegate button sends for that recommendation."""
+    out = {}
+    for n in report.get("needs_you") or []:
+        m = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", str(n.get("key") or ""))
+        repo = str(n.get("repo") or "")
+        if m and REPO.fullmatch(repo) and n.get("why"):
+            key = f"rec-{m[2]}" if m[2] else "rec"
+            out[(repo.lower(), int(m[1]), key)] = (str(n["why"]), time)
+    return out
+
+
+def action_replies(db: DB) -> dict:
+    """What the loop last said in an action's reason that opens "rec-<n>", as (why, time) by the
+    Delegate button's target: a pass can decline a recommendation without raising a need."""
+    out = {}
+    for r in db.all(
+        "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
+    ):
+        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
+        if m:
+            out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
+    return out
+
+
+def rec_target(i: dict, d: dict | None = None) -> dict | None:
+    """What the Delegate button sends for a survey's decision: section n of the issue, or the
+    whole issue ("rec") when it has no numbered sections."""
+    if d and (d.get("duplicate") or (not d["n"] and "decision_id" in d)):
+        return None
+    return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
+
+
+def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[str, int, str]]:
+    """The loop also uses rec-<issue>[-<section>] on reports, sometimes without a PR field."""
+    blocked = set()
+    if sections:
+        for suffix in [""] + [f"-{d['n']}" for d in sections if d.get("duplicate") or not d["n"]]:
+            blocked.add((repo.lower(), number, "rec" + suffix))
+            report = f"rec-{number}{suffix}"
+            blocked.add(("", 0, report))
+            if suffix or not any(d["n"] == number for d in sections):
+                blocked.add((repo.lower(), number, report))
+    return blocked
+
+
+def cached_issues(c: sqlite3.Connection) -> list[dict]:
+    row = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
+    if not row:
+        return []
+    items = json.loads(row["value"]).get("items") or []
+    return [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
+
+
+def withdraw_ambiguous(c: sqlite3.Connection, survey: list[dict] | None = None) -> None:
+    """Check existing handovers at upgrade too, before the first successful sweep."""
+    if not c.execute("SELECT 1 FROM delegations WHERE key LIKE 'rec%' LIMIT 1").fetchone():
+        return
+    row = c.execute("SELECT value FROM kv WHERE key = 'renames'").fetchone()
+    renames = json.loads(row["value"]) if row else {}
+    for i in cached_issues(c) if survey is None else survey:
+        if i["kind"] == "issue" and i["state"] == "open":
+            repo = renames.get(i["repo"].lower(), i["repo"])
+            c.executemany(
+                "DELETE FROM delegations WHERE repo = ? AND pr = ? AND key = ?",
+                blocked_targets(repo, i["number"], decisions(i["body"], repo)),
+            )
+
+
+def blocked_report_targets(db: DB, renames: dict) -> set[tuple[str, int, str]]:
+    blocked: set[tuple[str, int, str]] = set()
+    for i in recommendations(db)["waiting"]:
+        repo = renames.get(i["repo"].lower(), i["repo"])
+        blocked.update(blocked_targets(repo, i["number"], i["decisions"]))
+    return blocked
+
+
+def current_sections(c: sqlite3.Connection, repo: str, number: int, n: int) -> list[dict]:
+    """Find all matches in the same survey snapshot as the write."""
+    return [
+        d
+        for i in cached_issues(c)
+        if i["repo"].lower() == repo.lower() and i["number"] == number
+        for d in decisions(i["body"], i["repo"])
+        if n and d["n"] == n
+    ]
+
+
+def mark_done(
+    c: sqlite3.Connection, repo: str, number: int, n: int, now: str, decision_id: str
+) -> None:
+    """Keep the loop's pending completion. It may refer to a replacement section."""
+    c.execute(
+        "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
+        "decision_id = excluded.decision_id",
+        (repo, number, n, now, decision_id),
+    )
+
+
+def put_back(
+    c: sqlite3.Connection, repo: str, number: int, n: int, now: str, decision_id: str
+) -> None:
+    """An earlier pass cannot overrule Put back, but it may belong to a replacement."""
+    key = (repo, number, n, decision_id)
+    c.execute(
+        "INSERT OR REPLACE INTO put_backs SELECT repo, pr, n, decision_id, ? FROM settled "
+        "WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+        (now, *key),
+    )
+    c.execute(
+        "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ? "
+        "AND pending_time IS NULL",
+        key,
+    )
+    c.execute(
+        "UPDATE settled SET decision_id = NULL WHERE repo = ? AND pr = ? AND n = ? AND decision_id = ?",
+        key,
+    )
+
+
 def remember(c: sqlite3.Connection, items: list[dict]) -> None:
-    """Bind a number-only legacy or loop mark only when GitHub dates the issue's last
-    update strictly before the mark. A later edit or an unknown date needs review."""
+    """A completion must be newer than both the issue and any Put back of that revision.
+    When search still shows an already verified section, leave a later pass pending."""
+    withdraw_ambiguous(c, items)
     for i in items:
         if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
             continue
         for d in decisions(i["body"], i["repo"]):
+            if d.get("duplicate") or not d["n"]:
+                continue
             c.execute(
-                "UPDATE settled SET decision_id = ? WHERE repo = ? AND pr = ? AND n = ? "
-                "AND decision_id IS NULL AND julianday(time) > julianday(?)",
+                "UPDATE settled SET decision_id = ?1, time = COALESCE(pending_time, time), "
+                "verified_loop_time = COALESCE(pending_time, time), pending_time = NULL "
+                "WHERE repo = ?2 AND pr = ?3 AND n = ?4 AND decision_id IS NOT ?1 "
+                "AND (pending_time IS NOT NULL OR decision_id IS NULL) "
+                "AND julianday(COALESCE(pending_time, time)) > julianday(?5) "
+                "AND NOT EXISTS (SELECT 1 FROM put_backs b WHERE b.repo = ?2 AND b.pr = ?3 "
+                "AND b.n = ?4 AND b.decision_id = ?1 AND julianday(b.time) >= "
+                "julianday(COALESCE(settled.pending_time, settled.time)))",
                 (d["decision_id"], i["repo"], i["number"], d["n"], i["updated"]),
             )
 
@@ -184,13 +326,25 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     items = sorted(got.get("items") or [], key=lambda i: i["created"], reverse=True)
     waiting = [i for i in items if i["kind"] == "issue" and i["state"] == "open"]
     settled = {(r["repo"].lower(), r["pr"], r["n"]): r for r in db.all("SELECT * FROM settled")}
+    withdrawn = {
+        (r["repo"].lower(), r["pr"], r["n"], r["decision_id"])
+        for r in db.all(
+            "SELECT b.* FROM put_backs b JOIN settled s USING (repo, pr, n) "
+            "WHERE julianday(b.time) >= julianday(COALESCE(s.pending_time, s.time))"
+        )
+    }
     marked = []
     for i in waiting:
         i["decisions"] = decisions(i["body"], i["repo"])
         for d in i["decisions"]:
-            row = settled.get((i["repo"].lower(), i["number"], d["n"]))
+            if d.get("duplicate"):
+                d["done"] = None
+                d["review"] = "This number appears more than once. Check the issue before acting."
+                continue
+            key = (i["repo"].lower(), i["number"], d["n"])
+            row = settled.get(key)
             d["done"] = row["time"] if row and row["decision_id"] == d["decision_id"] else None
-            if row and not d["done"]:
+            if row and not d["done"] and (*key, d["decision_id"]) not in withdrawn:
                 d["review"] = REVIEW
             if d["done"]:
                 marked.append(

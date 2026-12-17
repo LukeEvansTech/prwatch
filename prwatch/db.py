@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS settled (
     time TEXT NOT NULL,
     PRIMARY KEY (repo, pr, n)
 );
+-- Manual withdrawals belong to the displayed revision, even when older logs arrive late.
+CREATE TABLE IF NOT EXISTS put_backs (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    pr INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    decision_id TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (repo, pr, n, decision_id)
+);
 -- The loop's own run records (start and finish merged), kept past the log store's retention.
 CREATE TABLE IF NOT EXISTS loop_runs (
     run TEXT PRIMARY KEY,
@@ -97,6 +106,10 @@ CREATE TABLE IF NOT EXISTS loop_runs (
 def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     add_column(c, "settled", "decision_id", "TEXT")
+    # A later pass may refer to a replacement section. Keep the verified mark until we know.
+    if add_column(c, "settled", "pending_time", "TEXT"):
+        c.execute("UPDATE settled SET pending_time = time WHERE decision_id IS NULL")
+    add_column(c, "settled", "verified_loop_time", "TEXT")
 
 
 def open_db(path: Path) -> DB:

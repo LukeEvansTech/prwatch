@@ -66,7 +66,15 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
         )
         if got.get("incomplete_results"):
             raise ValueError("GitHub returned an incomplete search")
-        for i in got["items"]:
+        for hit in got["items"]:
+            i = hit
+            if kind == "issue" and hit["state"] == "open":
+                # The search index can lag by several revisions. Never bind a
+                # number-only completion to the text of an intermediate edit.
+                repo = hit["repository_url"].split("/repos/", 1)[1]
+                i = _get(f"repos/{repo}/issues/{int(hit['number'])}", token)
+                if not any(label["name"].lower() == mark.lower() for label in i["labels"]):
+                    continue
             merged = bool((i.get("pull_request") or {}).get("merged_at"))
             out.append(
                 {
