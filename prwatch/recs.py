@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections import Counter
 
 from fieldkit import pages
 from fieldkit.db import DB, fingerprint
@@ -169,10 +170,16 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
     for i in items:
         if i["kind"] != "issue" or i["state"] != "open" or not i.get("updated"):
             continue
-        for d in decisions(i["body"], i["repo"]):
+        sections = decisions(i["body"], i["repo"])
+        counts = Counter(d["n"] for d in sections)
+        for d in sections:
+            if counts[d["n"]] != 1:
+                continue
             c.execute(
-                "UPDATE settled SET decision_id = ? WHERE repo = ? AND pr = ? AND n = ? "
-                "AND decision_id IS NULL AND julianday(time) > julianday(?)",
+                "UPDATE settled SET decision_id = ?, time = COALESCE(pending_time, time), "
+                "pending_time = NULL WHERE repo = ? AND pr = ? AND n = ? "
+                "AND (decision_id IS NULL OR pending_time IS NOT NULL) "
+                "AND julianday(COALESCE(pending_time, time)) > julianday(?)",
                 (d["decision_id"], i["repo"], i["number"], d["n"], i["updated"]),
             )
 
@@ -187,9 +194,14 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     marked = []
     for i in waiting:
         i["decisions"] = decisions(i["body"], i["repo"])
+        counts = Counter(d["n"] for d in i["decisions"])
         for d in i["decisions"]:
             row = settled.get((i["repo"].lower(), i["number"], d["n"]))
-            d["done"] = row["time"] if row and row["decision_id"] == d["decision_id"] else None
+            d["done"] = (
+                row["time"]
+                if row and counts[d["n"]] == 1 and row["decision_id"] == d["decision_id"]
+                else None
+            )
             if row and not d["done"]:
                 d["review"] = REVIEW
             if d["done"]:

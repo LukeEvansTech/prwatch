@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS loop_runs (
 def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     add_column(c, "settled", "decision_id", "TEXT")
+    # A later pass may refer to a replacement section. Keep the verified mark until we know.
+    add_column(c, "settled", "pending_time", "TEXT")
 
 
 def open_db(path: Path) -> DB:

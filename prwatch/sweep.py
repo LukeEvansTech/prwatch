@@ -183,13 +183,19 @@ def store_pass(db: DB, rec: dict) -> bool:
         return False
     # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
     # Only a pass seen for the first time settles it, so a decision put back stays back.
-    new = not db.one("SELECT 1 FROM passes WHERE id = ?", pass_id)
-    found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done" and new]
     with db.tx() as c:  # one pass is stored whole or not at all
-        c.executemany(
-            "INSERT OR IGNORE INTO settled (repo, pr, n, time) VALUES (?, ?, ?, ?)",
-            [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
-        )
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
+            found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done"]
+            # Log pages can arrive newest first. Keep only the newest completion for
+            # remember() to verify against the next successful survey read.
+            c.executemany(
+                "INSERT INTO settled (repo, pr, n, time) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(repo, pr, n) DO UPDATE SET pending_time = excluded.time "
+                "WHERE julianday(excluded.time) > "
+                "COALESCE(julianday(settled.pending_time), julianday(settled.time), 0)",
+                [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
+            )
         c.execute(
             "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
             (pass_id, rec["_time"], report),
