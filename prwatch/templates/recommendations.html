@@ -75,5 +75,12 @@
   {% endif %}
 </section>
 </div>
+<script>
+  // a button comes back to the search in the address, which changes as you type
+  document.addEventListener("submit", (event) => {
+    const back = event.target.elements.back;
+    if (back) back.value = location.pathname + location.search;
+  });
+</script>
 {% endif %}
 {% endblock %}
