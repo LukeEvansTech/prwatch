@@ -20,11 +20,11 @@
 {% if item.get("command") %}<code class="cmd">{{ item["command"] }}</code>{% endif %}
 {% endmacro %}
 
-{# The Delegate button for one item, and when it was last pressed. b is the item's button,
-   from the button filter (none where there is no button). #}
 {# the reply a delegated item shows, for a search #}
 {% macro reply_words(b) %}{% if b and b["when"] and b["reply"] %} {{ b["reply_text"] }}{% endif %}{% endmacro %}
 
+{# The Delegate button for one item, and when it was last pressed. b is the item's button,
+   from the button filter (none where there is no button). #}
 {% macro delegate(b, back) %}
 {% if b %}
 <form method="post" action="/delegate" class="row">
