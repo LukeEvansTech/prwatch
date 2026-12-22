@@ -377,8 +377,6 @@ def recommendations(db: DB, configured: bool = True) -> dict:
         "count_text": pages.count(count, "decision"),
         "empty_text": empty,
         "open": [i for i in items if i["kind"] == "pr" and i["state"] == "open"],
-        "done": (
-            sorted(marked, key=lambda i: i["closed"], reverse=True)
-            + [i for i in items if i["state"] != "open"]
-        )[:PAGE],
+        "done": sorted(marked, key=lambda i: i["closed"], reverse=True)
+        + [i for i in items if i["state"] != "open"],
     }

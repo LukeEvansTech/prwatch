@@ -7,7 +7,8 @@
 {{ fkp.filter_links("/prs", q, "owner", owners, q.get("owner", ""), "All accounts") }}
 {{ fkp.filter_links("/prs", q, "who", WHO, q.get("who", ""), "Anyone's") }}
 {{ fkp.filter_links("/prs", q, "checks", CHECKS, q.get("checks", ""), "Any checks") }}
-<section class="panel">
+{% if prs %}{{ fkp.finder("prs", placeholder="Repository, title, author or check") }}{% endif %}
+<section class="panel" id="prs">
   {% if prs %}
   <div class="scroll">
     <table>
@@ -16,7 +17,7 @@
       </thead>
       <tbody>
         {% for p in prs %}
-        <tr>
+        <tr data-q="{{ p | pull_words }}">
           <td>
             <a href="{{ p['url'] | github_url }}">{{ p["repo"] }}#{{ p["number"] }}</a>
             {% if p["draft"] %}{{ fkp.badge("Draft") }}{% endif %}

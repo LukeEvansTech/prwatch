@@ -2,7 +2,8 @@
 {% block title %}Newsletters{% endblock %}
 {% block main %}
 {{ fkp.page_head("Newsletters", level=1) }}
-<section class="panel">
+{% if days %}{{ fkp.finder("days", placeholder="Date or headline") }}{% endif %}
+<section class="panel" id="days">
   {% for d in days %}
   <div class="item">
     <div>

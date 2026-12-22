@@ -1,8 +1,13 @@
 {% extends "base.html" %}{% import "fieldkit_page.html" as fkp %}
 {% block title %}Lessons{% endblock %}
 {% block main %}
-{% set sub %}{% if blocks %}What the loop has learned, as it reads it at the start of every pass. Read from GitHub {{ fkp.when(read, relative=True) }}.{% endif %}{% endset %}
+{% set sub %}{% if read %}What the loop has learned, as it reads it at the start of every pass. Read from GitHub {{ fkp.when(read, relative=True) }}.{% endif %}{% endset %}
 {{ fkp.page_head("Lessons", level=1, sub=sub) }}
+<form class="panel filters" method="get" action="/lessons" role="search" data-live="results">
+  {{ fkp.text("q", "Search", q, type="search", grow=true, placeholder="Lesson or package", autocomplete="off", spellcheck=false) }}
+  {{ fkp.buttons() }}
+</form>
+<div class="stack" id="results">
 {% if blocks %}
 <section class="panel">
   {% for kind, text in blocks %}
@@ -11,8 +16,10 @@
   {% else %}<p>{{ text }}</p>{% endif %}
   {% endfor %}
 </section>
+{% elif q and read %}
+<section class="panel">{{ fkp.empty("No lesson matches “" ~ q ~ "”", "", "Clear search", "/lessons") }}</section>
 {% else %}
-{{ fkp.empty("Lessons not read yet" if configured else "No lessons file configured") }}
+{{ fkp.empty("The lessons file is empty" if read else "Lessons not read yet" if configured else "No lessons file configured") }}
 {% endif %}
 <section class="panel">
   {{ fkp.panel_head("Packages that needed more than a merge") }}
@@ -30,7 +37,8 @@
     </tbody>
   </table>
   {% else %}
-  {{ fkp.empty("None so far") }}
+  {{ fkp.empty("No package matches “" ~ q ~ "”" if q else "None so far") }}
   {% endif %}
 </section>
+</div>
 {% endblock %}
