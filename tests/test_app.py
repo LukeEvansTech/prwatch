@@ -835,7 +835,7 @@ def test_a_decision_and_a_survey_pull_request_show_where_they_came_from(env, mon
     )
     # Each source says where it came from: one each for decisions 1 and 2, two for 4, and the
     # pull request's; none for section 3.
-    assert page.count("From ") == 5
+    assert page.count(">From ") == 5
     one = client.get(f"/recommendations/{OWNER}/shop/5/1").text
     assert f"<dt>Source</dt><dd>{link}</dd>" in one
     assert "<dd>onedr0p</dd>" in one and "<dd>onedr0p/home-ops</dd>" in one

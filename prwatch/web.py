@@ -16,12 +16,14 @@ from urllib.parse import parse_qs
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from fieldkit import api, design, guard, mail, markdown, metrics, pages, runs, scheduler
+from fieldkit import api, design, guard, mail, metrics, pages, runs, scheduler
 from fieldkit.db import DB, matches_fingerprint
+from fieldkit.find import matches
 
 from . import opener, sweep
 from .config import Settings
 from .db import open_db
+from .lessons import biting, lesson_blocks, lesson_content, lessons_matching
 from .lines import action_lines, pull_lines, whose
 from .recs import (
     BLOCKS,
@@ -58,8 +60,6 @@ from .recs import (
 )
 
 HERE = Path(__file__).parent
-# Actions that mean a bump did not simply go through.
-TROUBLE = ("fixed", "reran", "handed-over", "closed", "rolled-back")
 ACTIONS = (
     "merged",
     "reran",
@@ -269,29 +269,6 @@ def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: b
     return now
 
 
-def lesson_blocks(text: str) -> list[tuple[str, str]]:
-    """The lessons file as (kind, text) pairs: h1, h2, li or p. Enough for a file the loop
-    writes in one plain shape; anything else is shown as a paragraph."""
-    out = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("## "):
-            out.append(("h2", line[3:]))
-        elif line.startswith("# "):
-            out.append(("h1", line[2:]))
-        elif line.startswith(("- ", "* ")):
-            out.append(("li", line[2:]))
-        elif line:
-            out.append(("p", line))
-    return out
-
-
-def lesson_content(text: str) -> list[dict]:
-    """The lessons file in the phone's shared block shape. The file's own title is left out:
-    the screen already carries it."""
-    return [b for b in markdown.plain(markdown.blocks(text)) if b.get("level") != 1]
-
-
 def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
     row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
     if not row:
@@ -317,16 +294,34 @@ def open_prs(db: DB) -> list:
     )
 
 
+ACTED = "FROM actions a LEFT JOIN prs p ON p.repo = a.repo AND p.number = a.pr WHERE "
+
+
+def pull_words(r) -> str:
+    """What a search of the open pull requests looks through, on the page and the phone."""
+    return f"{r['title']} {pull_lines(r)} {CHECK_WORDS.get(r['checks'], r['checks'])}"
+
+
 def acted(db: DB, where: list[str], args: list, limit: int, offset: int) -> list:
     """What the loop did, newest first, with the pull request it was done to."""
     return db.all(
-        "SELECT a.*, p.title, p.state, p.merged_by, p.url FROM actions a LEFT JOIN prs p"  # nosec B608
-        f" ON p.repo = a.repo AND p.number = a.pr WHERE {' AND '.join(where or ['1 = 1'])}"
-        " ORDER BY a.time DESC, a.idx DESC LIMIT ? OFFSET ?",
+        "SELECT a.*, p.title, p.state, p.merged_by, p.url "  # nosec B608
+        f"{ACTED}{' AND '.join(where)} ORDER BY a.time DESC, a.idx DESC LIMIT ? OFFSET ?",
         *args,
         limit,
         offset,
     )
+
+
+def acted_matching(q: str) -> tuple[list[str], list]:
+    """The search of what the loop did, as SQL: the words its row shows."""
+    if not q.strip():
+        return ["1"], []
+    return [
+        "found(?, a.repo || '#' || a.pr, p.title, a.action,"
+        " (SELECT value FROM json_each(?) WHERE key = a.action), a.why,"
+        " 'Deploy: ' || NULLIF(a.deploy, ''), a.package, a.from_v, a.to_v, NULLIF(p.state, 'open'))"
+    ], [q, json.dumps(ACTION_WORDS)]
 
 
 def newsletter_days(db: DB) -> list[dict]:
@@ -337,17 +332,6 @@ def newsletter_days(db: DB) -> list[dict]:
         day = str(report.get("date") or row["time"][:10])
         days.setdefault(day, {"id": row["id"], "day": day, "report": report})
     return list(reversed(days.values()))
-
-
-def biting(db: DB) -> list:
-    """Packages the loop had to do more than merge for."""
-    marks = ", ".join("?" * len(TROUBLE))
-    return db.all(
-        "SELECT package, COUNT(*) AS bumps,"  # nosec B608
-        f" SUM(action IN ({marks})) AS trouble FROM actions WHERE package != ''"
-        " GROUP BY package HAVING trouble > 0 ORDER BY trouble DESC, bumps DESC LIMIT 30",
-        *TROUBLE,
-    )
 
 
 def create_app(  # pylint: disable=too-many-locals,too-many-statements
@@ -372,6 +356,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     tpl.env.filters.update(
         github_url=github_url,
         whose=whose,
+        pull_words=pull_words,
         action_word=action_word,
         target=target,
         pr_target=pr_target,
@@ -501,9 +486,20 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         )
 
     @app.get("/history", response_class=HTMLResponse)
-    def history(request: Request, repo: str = "", package: str = "", action: str = "", n: int = 1):
-        where, args = [], []
-        for column, value in (("a.repo", repo), ("a.package", package), ("a.action", action)):
+    def history(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        request: Request,
+        repo: str = "",
+        package: str = "",
+        did: str = "",  # not "action": a field of that name hides the form's own address
+        q: str = "",
+        n: int = 1,
+    ):
+        if old := request.query_params.get("action"):  # what a link saved before "did" says
+            return RedirectResponse(
+                pages.href("/history", request.query_params, action=None, did=old), status_code=303
+            )
+        where, args = acted_matching(q)
+        for column, value in (("a.repo", repo), ("a.package", package), ("a.action", did)):
             if value:
                 where.append(f"{column} = ?")
                 args.append(value)
@@ -513,7 +509,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         # or by the bot's own auto-merge.
         ended = db.all(
             "SELECT * FROM prs p WHERE p.state != 'open' AND NOT EXISTS (SELECT 1 FROM actions a"
-            " WHERE a.repo = p.repo AND a.pr = p.number) ORDER BY p.closed_at DESC LIMIT 50"
+            " WHERE a.repo = p.repo AND a.pr = p.number)"
+            " AND found(?, p.repo || '#' || p.number, p.title, p.state, p.merged_by)"
+            " ORDER BY p.closed_at DESC LIMIT 50",
+            q,
         )
         return page(
             request,
@@ -521,8 +520,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "history",
             acts=rows[:PAGE],
             pg=pages.pager(n, PAGE, more=len(rows) > PAGE),
-            ended=ended if n == 1 and not (repo or package or action) else [],
-            f={"repo": repo, "package": package, "action": action},
+            ended=ended if n == 1 and not (repo or package or did) else [],
+            f={"repo": repo, "package": package, "did": did, "q": q.strip()},
             actions=[(a, a.capitalize()) for a in ACTIONS],
         )
 
@@ -561,15 +560,16 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         )
 
     @app.get("/lessons", response_class=HTMLResponse)
-    def lessons(request: Request):
+    def lessons(request: Request, q: str = ""):
         got = db.get("lessons", {})
         return page(
             request,
             "lessons.html",
             "lessons",
-            blocks=lesson_blocks(got.get("text", "")),
+            blocks=lesson_blocks(lessons_matching(q, got.get("text", ""))),
             read=got.get("read", ""),
-            biting=biting(db),
+            biting=biting(db, q),
+            q=q.strip(),
             configured=bool(s.lessons_repo),
         )
 
@@ -765,9 +765,9 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         }
 
     @app.get("/api/v1/pulls")
-    def pulls_json(request: Request) -> dict:
+    def pulls_json(request: Request, q: str = "") -> dict:
         n = api.page_number(request)
-        rows = open_prs(db)
+        rows = [r for r in open_prs(db) if matches(q, pull_words(r))]
         when = app.state.delegated()
         return api.paged(
             [
@@ -796,10 +796,11 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         )
 
     @app.get("/api/v1/history")
-    def history_json(request: Request) -> dict:
+    def history_json(request: Request, q: str = "") -> dict:
         n = api.page_number(request)
-        total = db.one("SELECT COUNT(*) n FROM actions")["n"]
-        rows = acted(db, [], [], api.PER_PAGE, (n - 1) * api.PER_PAGE)
+        where, args = acted_matching(q)
+        total = db.one(f"SELECT COUNT(*) n {ACTED}{where[0]}", *args)["n"]  # nosec B608
+        rows = acted(db, where, args, api.PER_PAGE, (n - 1) * api.PER_PAGE)
         return api.paged(
             [
                 {
@@ -827,9 +828,13 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         )
 
     @app.get("/api/v1/newsletters")
-    def newsletters_json(request: Request) -> dict:
+    def newsletters_json(request: Request, q: str = "") -> dict:
         n = api.page_number(request)
-        days = newsletter_days(db)
+        days = [
+            d
+            for d in newsletter_days(db)
+            if matches(q, pages.day(d["day"], as_written=True), d["report"].get("headline"))
+        ]
         return api.paged(
             [
                 {"id": d["id"], "day": d["day"], "headline": d["report"].get("headline") or ""}
@@ -975,15 +980,16 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         return {"message": MARKED}
 
     @app.get("/api/v1/lessons")
-    def lessons_json() -> dict:
+    def lessons_json(q: str = "") -> dict:
         got = db.get("lessons", {})
+        text = lessons_matching(q, got.get("text", ""))
         return {
             "configured": bool(s.lessons_repo),
             "read_at": api.iso(parse_time(got.get("read", ""))),
-            "blocks": [{"kind": k, "text": x} for k, x in lesson_blocks(got.get("text", ""))],
-            "content": lesson_content(got.get("text", "")),
+            "blocks": [{"kind": k, "text": x} for k, x in lesson_blocks(text)],
+            "content": lesson_content(text),
             "packages": [
                 {"package": b["package"], "bumps": b["bumps"], "trouble": b["trouble"]}
-                for b in biting(db)
+                for b in biting(db, q)
             ],
         }

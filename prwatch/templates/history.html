@@ -3,8 +3,14 @@
 {% block title %}History{% endblock %}
 {% block main %}
 {{ fkp.page_head("History", level=1) }}
-{{ fkp.filter_links("/history", request.query_params, "action", actions,
-  f["action"], "Everything", "n") }}
+<form class="panel filters" method="get" action="/history" role="search" data-live="results ended">
+  {% for name in ("repo", "package", "did") if f[name] %}<input type="hidden" name="{{ name }}" value="{{ f[name] }}">{% endfor %}
+  {{ fkp.text("q", "Search", f["q"], type="search", grow=true, placeholder="Repository, title, package or reason", autocomplete="off", spellcheck=false) }}
+  {{ fkp.buttons() }}
+</form>
+<div class="stack" id="results">
+{{ fkp.filter_links("/history", request.query_params, "did", actions,
+  f["did"], "Everything", "n") }}
 {% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
 <section class="panel">
   {{ fkp.panel_head("What the loop did") }}
@@ -27,10 +33,15 @@
     </table>
   </div>
   {{ fkp.pager(pg, "/history", request.query_params, param="n") }}
+  {% elif f["q"] %}
+  {{ fkp.empty("Nothing the loop did matches “" ~ f["q"] ~ "”", "", "Clear search", fk.href("/history", request.query_params, q=none, n=none)) }}
   {% else %}
   {{ fkp.empty("Nothing on record yet", "Each pass of the loop adds what it did to every pull request it touched.") }}
   {% endif %}
 </section>
+</div>
+{# apart from the other table, so each keeps its own sorting when a search leaves one out #}
+<div id="ended" style="display: contents">
 {% if ended %}
 <section class="panel">
   {{ fkp.panel_head("Ended without the loop") }}
@@ -51,4 +62,5 @@
   </div>
 </section>
 {% endif %}
+</div>
 {% endblock %}

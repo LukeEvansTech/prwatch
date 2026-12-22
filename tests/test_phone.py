@@ -526,6 +526,7 @@ def test_a_delegated_recommendation_shows_the_loops_reply(recs):
     assert got["reply_text"] == "The loop replied: Not built: X"  # the phone shows this as sent
     page = client.get("/recommendations").text
     assert "The loop replied: Not built: X" in page and "next pass" not in page
+    assert any("Not built: X" in row.split('"')[0] for row in page.split('data-q="')[1:])
     db.run("DELETE FROM passes WHERE id = 'new'")
     db.run(
         "INSERT INTO passes (id, time, report) VALUES (?, ?, ?)",

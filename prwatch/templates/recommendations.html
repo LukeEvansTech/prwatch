@@ -6,11 +6,14 @@
 {% if not recs["read"] %}
 {{ fkp.empty(recs["empty_text"]) }}
 {% else %}
-<section class="panel">
+{{ fkp.finder("recs", placeholder="Title, repository or source") }}
+<div class="stack" id="recs">
+<section class="panel" data-find-group>
   {{ fkp.panel_head(DECISIONS_TITLE, count=recs["count_text"]) }}
   {% for i in recs["waiting"] %}
   {% for d in i["decisions"] if not d["done"] %}
-  <div class="item">
+  {# its words without its buttons' #}
+  <div class="item" data-q="{{ [d['title'], d.get('review', ''), d | said(WHAT) or '', d | said(BLOCKS) or '', i['repo'] ~ '#' ~ i['number']] | join(' ') }}{% for x in d['sources'] %} {{ (x | source_words)['text'] }}{% endfor %}{{ m.reply_words(i | rec_target(d) | button(delegated, replies)) }}">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/{{ d['route'] }}">{{ d["title"] }}</a></b>
 {% if d.get("review") %}<p>{{ d["review"] }}</p>{% endif %}
@@ -24,7 +27,7 @@
     </div>
   </div>
   {% else %}{% if not i["decisions"] %}
-  <div class="item">
+  <div class="item" data-q="{{ i['title'] }} {{ i['repo'] }}#{{ i['number'] }}{{ m.reply_words(i | rec_target | button(delegated, replies)) }}">
     <div>
       <b><a href="/recommendations/{{ i['repo'] }}/{{ i['number'] }}/0">{{ i["title"] }}</a></b>
       <p class="muted" title="{{ i['created'] | local }}">{{ i | raised }}</p>
@@ -36,7 +39,7 @@
   {{ fkp.empty(recs["empty_text"]) }}
   {% endfor %}
 </section>
-<section class="panel">
+<section class="panel" data-find-group>
   {{ fkp.panel_head(WAITING_TITLE, count=recs["open"] | length) }}
   {% for i in recs["open"] %}
   <div class="item">
@@ -50,7 +53,7 @@
   {{ fkp.empty("None open") }}
   {% endfor %}
 </section>
-<section class="panel">
+<section class="panel" data-find-group>
   {{ fkp.panel_head(PROCESSED_TITLE) }}
   {% if recs["done"] %}
   <table>
@@ -71,5 +74,6 @@
   {{ fkp.empty("Nothing yet") }}
   {% endif %}
 </section>
+</div>
 {% endif %}
 {% endblock %}
