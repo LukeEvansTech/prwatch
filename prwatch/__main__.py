@@ -7,9 +7,10 @@ python -m prwatch sweep                # one sweep now
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import sys
+
+from fieldkit import logs
 
 from . import config, sweep
 from .db import open_db
@@ -21,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("serve")
     sub.add_parser("sweep")
     a = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logs.setup()
     s = config.load()
     db = open_db(s.common.db_path)
 
@@ -31,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
         from .web import create_app  # pylint: disable=import-outside-toplevel
 
         app = create_app(s, db, start_scheduler=True)
-        uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))  # nosec B104
+        port = int(os.environ.get("PORT", "8080"))
+        uvicorn.run(app, host="0.0.0.0", port=port, log_config=None)  # nosec B104
         return 0
     run_id = sweep.run(db, s, trigger="cli")
     row = db.one("SELECT status FROM runs WHERE id = ?", run_id)

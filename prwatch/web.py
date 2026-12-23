@@ -753,6 +753,7 @@ def phone(app: FastAPI, db: DB, s: Settings) -> None:
         next_run=lambda: scheduler.next_time(s.schedule, s.common.timezone),
         delivered=sweep.DELIVERED,
         items=ITEMS,
+        common=s.common,  # a crash the phone app reports is told
     )
 
     @app.get("/api/v1/needs")
