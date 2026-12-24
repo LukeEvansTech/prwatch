@@ -101,7 +101,7 @@ one log line; none of it changes how the sweep is recorded.
 
 While the three settings are there, `/metrics` also carries
 `prwatch_open_last_success_timestamp_seconds`: when the opener last read every repository's
-branches and failed at none (0 until it has, and again after a restart until the next sweep).
+branches and failed at none (0 until it has).
 Alert on its age. A refused commit message is not a failure.
 
 ## Alerts about the app itself

@@ -2,7 +2,7 @@
 
 The one place the app changes anything on GitHub. Every read uses the account's read-only
 token and the single write uses ``PRWATCH_OPEN_TOKEN``; neither stands in for the other.
-Nothing here raises: a branch that could not be handled is one log line, never a failed sweep.
+No answer of GitHub's raises here: a branch that could not be handled is one log line, never a failed sweep.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from fieldkit import net
+from fieldkit.db import DB
 
 from . import github
 from .config import Settings
@@ -59,25 +60,24 @@ def _open(repo: str, branch: str, base: str, title: str, body: str, token: str) 
     return int(json.loads(r.body)["number"])
 
 
-# Unix time of the last run that read every repository's branches and failed at none, for
-# /metrics; 0 until one has. A branch whose text was refused is not a failure: it needs a person.
-# shortcut: held in this process, so a restart reads 0 until the next sweep; store it once
-# there is more than one replica.
-last_success = 0.0  # pylint: disable=invalid-name
+def last_success(db: DB) -> float:
+    """Unix time of the last run that read every repository's branches and failed at none, for
+    /metrics; 0 until one has. A branch whose text was refused is not a failure: it needs a
+    person."""
+    return float(db.get("opener_last_success", 0))
 
 
 def enabled(s: Settings) -> bool:
     return bool(s.open_token and s.open_repos and s.open_prefixes)
 
 
-def run(s: Settings) -> int:
+def run(db: DB, s: Settings) -> int:
     """Open what is waiting, at most MAX_OPENS; returns how many were opened."""
-    global last_success  # pylint: disable=global-statement
     if not enabled(s):
         return 0
     opened, ok = _run(s)
     if ok:
-        last_success = time.time()
+        db.put("opener_last_success", time.time())
     return opened
 
 
