@@ -12,9 +12,11 @@ import pytest
 from fastapi.testclient import TestClient
 from fieldkit import mail, notify, runs
 from fieldkit.pages import ago
-from prwatch import config, recs, sweep, web
+from prwatch import config, lessons, recs, sweep, views, web
 from prwatch.db import open_db
-from prwatch.web import create_app, github_url, lesson_blocks
+from prwatch.lessons import lesson_blocks
+from prwatch.views import github_url
+from prwatch.web import create_app
 
 OWNER = "acme"
 
@@ -353,9 +355,9 @@ def test_small_helpers():
     assert ago("nonsense") == "never"
     # An outcome the app does not know is still shown as gone wrong.
     old = "2020-01-01T06:40:00Z"
-    assert web.pass_item({"outcome": "nothing", "finished": old})[0] == "ok"
-    assert web.pass_item({"outcome": "odd", "finished": old})[0] == "bad"
-    assert web.pass_item(None) == ("warn", "No pass on record")
+    assert views.pass_item({"outcome": "nothing", "finished": old})[0] == "ok"
+    assert views.pass_item({"outcome": "odd", "finished": old})[0] == "bad"
+    assert views.pass_item(None) == ("warn", "No pass on record")
     assert github_url("https://github.com/a/b") and not github_url("https://github.com.evil/x")
     assert lesson_blocks("# T\n\n## Repo\n- one\nplain") == [
         ("h1", "T"),
@@ -596,14 +598,14 @@ def test_delegate_refuses_other_shapes(env):
 
 def test_a_report_item_names_what_the_button_sends():
     link = "https://github.com/acme/shop/pull/7"
-    assert web.target({"key": "mam"}) == {"repo": "", "pr": 0, "key": "mam"}
-    linked = web.target({"url": link + "#issuecomment-1"})
+    assert views.target({"key": "mam"}) == {"repo": "", "pr": 0, "key": "mam"}
+    linked = views.target({"url": link + "#issuecomment-1"})
     assert linked == {"repo": "acme/shop", "pr": 7, "key": "pr"}
-    assert web.target({"key": "plan", "repo": "acme/shop", "pr": 7})["key"] == "plan"
-    assert web.target({"key": "Not A Key", "url": "https://example.com/acme/shop/pull/7"}) is None
+    assert views.target({"key": "plan", "repo": "acme/shop", "pr": 7})["key"] == "plan"
+    assert views.target({"key": "Not A Key", "url": "https://example.com/acme/shop/pull/7"}) is None
     # Fields naming one pull request and a link to another: no button.
-    assert web.target({"repo": "acme/other", "pr": 12, "url": link}) is None
-    assert web.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
+    assert views.target({"repo": "acme/other", "pr": 12, "url": link}) is None
+    assert views.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
 
 
 BODY = """Survey of the window.
@@ -914,7 +916,7 @@ def test_a_restart_sweeps_only_when_a_scheduled_time_went_by(env, monkeypatch):
 
 
 def test_the_lessons_file_in_the_shared_block_shape_joins_a_run_of_list_lines():
-    got = web.lesson_content("# Lessons\n\n## One\n- a\n* `b`\n\nwords\n\n- c\n")
+    got = lessons.lesson_content("# Lessons\n\n## One\n- a\n* `b`\n\nwords\n\n- c\n")
     assert got == [
         {"type": "heading", "level": 2, "text": "One"},
         {"type": "list", "ordered": False, "items": ["a", "b"]},

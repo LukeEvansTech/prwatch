@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from prwatch import config, web
+from prwatch import config, views, web
 from prwatch.db import open_db
-from prwatch.web import NO_NEWSLETTER, create_app
+from prwatch.views import NO_NEWSLETTER
+from prwatch.web import create_app
 
 FIXTURES = Path(__file__).parent / "fixtures" / "phone"
 NEXT = dt.datetime(2026, 1, 3, 7, 15, tzinfo=dt.timezone.utc)
@@ -488,7 +489,7 @@ def test_a_delegation_the_pages_do_not_offer_is_refused_and_changes_nothing(
     before = db.all("SELECT * FROM delegations ORDER BY repo, pr, key")
     kw = {"json": body} if not isinstance(body, bytes) else {"content": body}
     got = client.post("/api/v1/delegate", headers={"content-type": "application/json"}, **kw)
-    assert (got.status_code, got.json()) == (status, {"error": getattr(web, error)})
+    assert (got.status_code, got.json()) == (status, {"error": getattr(views, error)})
     assert db.all("SELECT * FROM delegations ORDER BY repo, pr, key") == before
 
 
