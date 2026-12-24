@@ -16,37 +16,29 @@ from urllib.parse import parse_qs
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from fieldkit import api, design, guard, mail, metrics, pages, runs, scheduler
+from fieldkit import design, guard, mail, metrics, pages, runs, scheduler
 from fieldkit.db import DB, matches_fingerprint
-from fieldkit.find import matches
 
-from . import opener, sweep
+from . import opener, phone, sweep
 from .config import Settings
 from .db import open_db
-from .lessons import biting, lesson_blocks, lesson_content, lessons_matching
-from .lines import action_lines, pull_lines, whose
+from .lessons import biting, lesson_blocks, lessons_matching
+from .lines import whose
 from .recs import (
     BLOCKS,
     CHANGED,
     DECISIONS_TITLE,
     DONE,
-    DONE_BODY,
-    MARKED,
     NOT_A_DECISION,
     PAGE,
     PROCESSED_TITLE,
     PUT_BACK,
-    REPO,
     STATE_TONES,
     WAITING_TITLE,
     WHAT,
-    action_replies,
-    blocked_report_targets,
     current_sections,
     delegated_text,
-    done_json,
     label_word,
-    loop_replies,
     mark_done,
     outcome,
     put_back,
@@ -58,47 +50,33 @@ from .recs import (
     whole_issue,
     withdraw_ambiguous,
 )
+from .views import (
+    ACTION_TONES,
+    ACTIONS,
+    CHECK_TONES,
+    CHECK_WORDS,
+    ITEMS,
+    NO_NEWSLETTER,
+    OUTCOME_TONES,
+    acted,
+    acted_matching,
+    action_word,
+    button,
+    github_url,
+    hand_over,
+    handed,
+    latest_report,
+    newsletter_days,
+    open_prs,
+    pass_item,
+    pr_target,
+    pull_words,
+    replies_for,
+    source_item,
+    target,
+)
 
 HERE = Path(__file__).parent
-ACTIONS = (
-    "merged",
-    "reran",
-    "rebase",
-    "fixed",
-    "closed",
-    "rolled-back",
-    "handed-over",
-    "left",
-    "done",
-    "lesson",
-)
-# How a word is shown, and its tone (ok, warn, bad or none), on the pages and the phone alike.
-ACTION_WORDS = {
-    "done": "Found done",
-    "handed-over": "Handed to you",
-    "rebase": "Rebase asked",
-    "reran": "Checks rerun",
-    "rolled-back": "Rolled back",
-}
-ACTION_TONES = {
-    "done": "ok",
-    "merged": "ok",
-    "fixed": "warn",
-    "reran": "warn",
-    "handed-over": "bad",
-    "rolled-back": "bad",
-    "closed": "warn",
-}
-CHECK_WORDS = {
-    "green": "Checks pass",
-    "red": "Checks fail",
-    "pending": "Checks running",
-    "none": "No checks",
-}
-CHECK_TONES = {"green": "ok", "red": "bad", "pending": "warn"}
-# The Recommendations page's headings and the labels of a decision's paragraphs.
-# A pass of the loop: anything not listed went wrong.
-OUTCOME_TONES = {"changed": "ok", "nothing": "ok", "partial": "warn"}
 TABS = [
     ("needs", "Needs you", "/"),
     ("prs", "Pull requests", "/prs"),
@@ -108,230 +86,7 @@ TABS = [
     ("recs", "Recommendations", "/recommendations"),
     ("runs", "Runs", "/runs"),
 ]
-# What a read counts: every record it took in (pull requests, the loop's runs, lessons).
-ITEMS = ("record", "records")
-
-
-def action_word(action: str) -> str:
-    return ACTION_WORDS.get(action, action.capitalize())
-
-
-# The only shapes a delegation can take.
-KEY = re.compile(r"[a-z0-9-]{1,80}")
-PULL = re.compile(
-    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
-)
-# The mail goes out before the pass is published, and the page waits for the sweep after that.
-NO_NEWSLETTER = "Newsletter not found. If its mail has just arrived, try again in 15 minutes."
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
-# The Delegate button's words, on the pages and the phone alike.
-DELEGATE = "Delegate to the loop"
-DELEGATE_AGAIN = "Delegate again"
-DELEGATED = "Delegated to the loop."
-NOT_HANDED = "That is not something the loop can be handed."
-NOT_LISTED = "That is not listed for the loop to take."
-BODY = "Send an object with repo, pr and key, and nothing else."
-
-
-def github_url(value: object) -> str:
-    """Links in a report come from the loop, which read them from pull requests: only a
-    GitHub link is ever rendered as one."""
-    text = str(value or "")
-    return text if text.startswith("https://github.com/") else ""
-
-
-def parse_time(stamp: str) -> dt.datetime | None:
-    """An ISO or ledger timestamp in UTC; None when it cannot be read."""
-    try:
-        # Fractions of a second go first: the log store writes nine digits of them.
-        then = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return then if then.tzinfo else then.replace(tzinfo=dt.timezone.utc)
-
-
-def pass_item(row) -> tuple[str, str]:
-    """The loop's last pass as a (tone, text) item of the status line."""
-    last = row and {"status": row["outcome"], "finished": row["finished"]}
-    tone = OUTCOME_TONES.get(row["outcome"], "bad") if row else None
-    return pages.run_item(last, done="Last pass", never="No pass on record", tone=tone)
-
-
-def source_item(row) -> tuple[str, str]:
-    """An account the last read could not show in full."""
-    if row["partial"]:
-        return "warn", f"{row['name']}: read in part"
-    return "bad", f"{row['name']}: not read ({row['error'] or 'no result'})"
-
-
-def target(item: dict) -> dict | None:
-    """What the Delegate button sends for one item of a report: the need's key, and the pull
-    request when the item is about one. None when the item names neither, or names one pull
-    request in its fields and links to another: the report is the loop's, and a button must
-    not hand over something the row does not show."""
-    if item.get("_blocked"):
-        return None
-    key = str(item.get("key") or "")
-    repo, pr = str(item.get("repo") or ""), item.get("pr")
-    named = bool(REPO.fullmatch(repo)) and isinstance(pr, int) and 0 < pr < 10**7
-    link = PULL.fullmatch(str(item.get("url") or ""))
-    if named and link and (link[1].lower(), int(link[2])) != (repo.lower(), pr):
-        return None
-    report = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", key)
-    if report and REPO.fullmatch(repo) and not link and int(report[1]) > 0:
-        if not named or pr == int(report[1]):
-            # Unlike generic needs, the report key names the issue even without a pr field.
-            pr, named = int(report[1]), True
-            key = f"rec-{int(report[2])}" if report[2] else "rec"
-    if not named:
-        repo, pr = (link[1], int(link[2])) if link else ("", 0)
-    if not KEY.fullmatch(key):
-        key = "pr" if repo else ""
-    return {"repo": repo, "pr": pr, "key": key} if key else None
-
-
-def pr_target(row) -> dict | None:
-    """What the Delegate button sends for a pull request: an open one only."""
-    if not row or row["state"] != "open":
-        return None
-    return {"repo": row["repo"], "pr": row["number"], "key": "pr"}
-
-
-def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict | None:
-    """The Delegate button for a target, as the pages draw it and the phone shows it: the
-    target, the button's label and when it was last pressed. None where there is no button.
-    The button stays after a press: a later pass can hand the same item back for a new reason.
-    A reply is what the loop said back about the item in a pass after the press."""
-    if not t:
-        return None
-    k = (t["repo"].lower(), t["pr"], t["key"])
-    when = delegated.get(k)
-    label = DELEGATE_AGAIN if when else DELEGATE
-    b = {**t, "label": label, "delegated_text": delegated_text(when), "when": when}
-    reply = (replies or {}).get(k)
-    if when and reply and (later := parse_time(reply[1])) and later > (parse_time(when) or later):
-        b["reply"] = reply[0]
-        b["reply_text"] = f"The loop replied: {reply[0]}"
-    return b
-
-
-def replies_for(db: DB) -> dict:
-    """Every reply the loop gave about a recommendation; the last pass's needs win."""
-    return {**action_replies(db), **loop_replies(*latest_report(db))}
-
-
-def button_json(b: dict | None) -> dict | None:
-    return b and {k: v for k, v in b.items() if k != "when"}
-
-
-def handed(repo: str, number: str, key: str) -> tuple[str, int, str]:
-    """A delegation's parts, refused (400) unless they have a shape a delegation can take: a
-    need's key alone, or a key with a repository and a pull request or issue number."""
-    if (
-        not KEY.fullmatch(key)
-        or (repo and not REPO.fullmatch(repo))
-        or not re.fullmatch(r"\d{1,7}", number)
-        or bool(repo) != (int(number) > 0)
-    ):
-        raise HTTPException(400, NOT_HANDED)
-    return repo, int(number), key
-
-
-def delegable(db: DB, s: Settings, renames: dict) -> set:
-    """A report cannot reinstate a delegation the current survey has withdrawn."""
-
-    def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
-        return renames.get(repo.lower(), repo).lower(), number, key
-
-    report, _ = latest_report(db, bool(s.recommend))
-    found = [target(n) for n in report.get("needs_you") or []]
-    found += [pr_target(r) for r in open_prs(db)]
-    for i in recommendations(db, bool(s.recommend))["waiting"]:
-        found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
-    return {address(t["repo"], t["pr"], t["key"]) for t in found if t}
-
-
-def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: bool) -> str:
-    """Check the survey and record a delegation without a sweep changing it in between."""
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
-    with db.tx() as c:
-        c.execute("BEGIN IMMEDIATE")
-        renames = db.get("renames", {})
-        repo = renames.get(repo.lower(), repo)
-        if phone or re.fullmatch(r"rec(?:-\d{1,7})?(?:-\d{1,3})?", key):
-            if (repo.lower(), number, key) not in delegable(db, s, renames):
-                if phone:
-                    raise api.Problem(404, NOT_LISTED)
-                raise HTTPException(404, NOT_LISTED)
-        c.execute(
-            "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
-        )
-    return now
-
-
-def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
-    row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
-    if not row:
-        return {}, ""
-    report = json.loads(row["report"])
-    needs = [n for n in report.get("needs_you") or [] if str(n.get("key")).startswith("rec")]
-    if needs and configured:
-        renames = db.get("renames", {})
-        blocked = blocked_report_targets(db, renames)
-        for need in needs:
-            if t := target(need):
-                repo = renames.get(t["repo"].lower(), t["repo"])
-                need["_blocked"] = (repo.lower(), t["pr"], t["key"]) in blocked
-    return report, row["time"]
-
-
-def open_prs(db: DB) -> list:
-    """Every open pull request, oldest first, with the loop's last action on it."""
-    return db.all(
-        "SELECT p.*, (SELECT a.action || ': ' || a.why FROM actions a WHERE a.repo = p.repo"
-        " AND a.pr = p.number ORDER BY a.time DESC, a.idx DESC LIMIT 1) AS last_action"
-        " FROM prs p WHERE p.state = 'open' ORDER BY p.created"
-    )
-
-
-ACTED = "FROM actions a LEFT JOIN prs p ON p.repo = a.repo AND p.number = a.pr WHERE "
-
-
-def pull_words(r) -> str:
-    """What a search of the open pull requests looks through, on the page and the phone."""
-    return f"{r['title']} {pull_lines(r)} {CHECK_WORDS.get(r['checks'], r['checks'])}"
-
-
-def acted(db: DB, where: list[str], args: list, limit: int, offset: int) -> list:
-    """What the loop did, newest first, with the pull request it was done to."""
-    return db.all(
-        "SELECT a.*, p.title, p.state, p.merged_by, p.url "  # nosec B608
-        f"{ACTED}{' AND '.join(where)} ORDER BY a.time DESC, a.idx DESC LIMIT ? OFFSET ?",
-        *args,
-        limit,
-        offset,
-    )
-
-
-def acted_matching(q: str) -> tuple[list[str], list]:
-    """The search of what the loop did, as SQL: the words its row shows."""
-    if not q.strip():
-        return ["1"], []
-    return [
-        "found(?, a.repo || '#' || a.pr, p.title, a.action,"
-        " (SELECT value FROM json_each(?) WHERE key = a.action), a.why,"
-        " 'Deploy: ' || NULLIF(a.deploy, ''), a.package, a.from_v, a.to_v, NULLIF(p.state, 'open'))"
-    ], [q, json.dumps(ACTION_WORDS)]
-
-
-def newsletter_days(db: DB) -> list[dict]:
-    """One per day, newest first: the first pass of a day is the one whose report was mailed."""
-    days: dict[str, dict] = {}
-    for row in db.all("SELECT id, time, report FROM passes ORDER BY time"):
-        report = json.loads(row["report"])
-        day = str(report.get("date") or row["time"][:10])
-        days.setdefault(day, {"id": row["id"], "day": day, "report": report})
-    return list(reversed(days.values()))
 
 
 def create_app(  # pylint: disable=too-many-locals,too-many-statements
@@ -680,7 +435,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         tz=s.common.timezone,
     )
 
-    phone(app, db, s)
+    phone.mount(app, db, s)
     pages.errors(app, tpl, version=s.common.version)
 
     if start_scheduler:
@@ -689,308 +444,3 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             # a fresh volume, or a restart that cost the last scheduled sweep
             threading.Thread(target=sweep.run, args=(db, s, "start"), daemon=True).start()
     return app
-
-
-def links(item: dict) -> list[dict]:
-    """A report item's buttons: only those that open GitHub."""
-    return [
-        {
-            "label": b.get("label") or "Open",
-            "url": github_url(b.get("url")),
-            "primary": bool(b.get("primary")),
-        }
-        for b in item.get("actions") or []
-        if github_url(b.get("url"))
-    ]
-
-
-def report_json(report: dict, delegated: dict | None = None) -> dict:
-    """What the Needs you page shows of a report: the headline, the needs and the majors. With
-    ``delegated``, each need's Delegate button too (a newsletter has none)."""
-    needs = []
-    for n in report.get("needs_you") or []:
-        need: dict = {
-            "title": str(n.get("title") or ""),
-            "why": str(n.get("why") or ""),
-            "url": github_url(n.get("url")) or None,
-            "actions": links(n),
-            "command": str(n.get("command") or ""),
-        }
-        if delegated is not None:
-            need["delegate"] = button_json(button(target(n), delegated))
-        needs.append(need)
-    return {
-        "headline": report.get("headline") or "",
-        "needs_you": needs,
-        "majors": [
-            {
-                "repo": str(m.get("repo") or ""),
-                "pr": m.get("pr") if isinstance(m.get("pr"), int) else None,
-                "url": github_url(m.get("url")) or None,
-                "package": str(m.get("package") or ""),
-                "from": str(m.get("from") or ""),
-                "to": str(m.get("to") or ""),
-                "outcome": str(m.get("outcome") or ""),
-                "what_changed": str(m.get("what_changed") or ""),
-                "detail": str(m.get("detail") or ""),
-                "live_check": str(m.get("live_check") or ""),
-                "actions": links(m),
-                "command": str(m.get("command") or ""),
-            }
-            for m in report.get("majors") or []
-        ],
-    }
-
-
-def phone(app: FastAPI, db: DB, s: Settings) -> None:
-    """The JSON the phone app reads, the same queries as the pages, and its one write: the
-    Delegate button, through the same checks and write as the page's."""
-    api.mount(
-        app,
-        name="prwatch",
-        version=s.common.version,
-        db=db,
-        next_run=lambda: scheduler.next_time(s.schedule, s.common.timezone),
-        delivered=sweep.DELIVERED,
-        items=ITEMS,
-        common=s.common,  # a crash the phone app reports is told
-    )
-
-    @app.get("/api/v1/needs")
-    def needs_json() -> dict:
-        report, at = latest_report(db, bool(s.recommend))
-        return {
-            "published": bool(report),
-            "as_of": api.iso(parse_time(at)),
-            **report_json(report, app.state.delegated()),
-        }
-
-    @app.get("/api/v1/pulls")
-    def pulls_json(request: Request, q: str = "") -> dict:
-        n = api.page_number(request)
-        rows = [r for r in open_prs(db) if matches(q, pull_words(r))]
-        when = app.state.delegated()
-        return api.paged(
-            [
-                {
-                    "repo": r["repo"],
-                    "number": r["number"],
-                    "title": r["title"],
-                    "author": r["author"],
-                    "whose": whose(r),
-                    "draft": bool(r["draft"]),
-                    "checks": r["checks"],
-                    "checks_word": CHECK_WORDS.get(r["checks"], r["checks"]),
-                    "checks_tone": CHECK_TONES.get(r["checks"], ""),
-                    "failing": r["failing"],
-                    "conflict": r["mergeable"] == "dirty",
-                    "created_at": api.iso(parse_time(r["created"])),
-                    "url": github_url(r["url"]) or None,
-                    "last_action": r["last_action"] or "",
-                    "lines": pull_lines(r),
-                    "delegate": button_json(button(pr_target(r), when)),
-                }
-                for r in rows[(n - 1) * api.PER_PAGE : n * api.PER_PAGE]
-            ],
-            n,
-            len(rows),
-        )
-
-    @app.get("/api/v1/history")
-    def history_json(request: Request, q: str = "") -> dict:
-        n = api.page_number(request)
-        where, args = acted_matching(q)
-        total = db.one(f"SELECT COUNT(*) n {ACTED}{where[0]}", *args)["n"]  # nosec B608
-        rows = acted(db, where, args, api.PER_PAGE, (n - 1) * api.PER_PAGE)
-        return api.paged(
-            [
-                {
-                    "time": api.iso(parse_time(a["time"])),
-                    "repo": a["repo"],
-                    "pr": a["pr"],
-                    "title": a["title"] or "",
-                    "url": github_url(a["url"]) or None,
-                    "action": a["action"],
-                    "action_word": action_word(a["action"]),
-                    "action_tone": ACTION_TONES.get(a["action"], ""),
-                    "why": a["why"],
-                    "deploy": a["deploy"],
-                    "package": a["package"],
-                    "from": a["from_v"],
-                    "to": a["to_v"],
-                    "ended": a["state"] if a["state"] and a["state"] != "open" else None,
-                    "ended_tone": STATE_TONES.get(a["state"] or "", ""),
-                    "lines": action_lines(a),
-                }
-                for a in rows
-            ],
-            n,
-            total,
-        )
-
-    @app.get("/api/v1/newsletters")
-    def newsletters_json(request: Request, q: str = "") -> dict:
-        n = api.page_number(request)
-        days = [
-            d
-            for d in newsletter_days(db)
-            if matches(q, pages.day(d["day"], as_written=True), d["report"].get("headline"))
-        ]
-        return api.paged(
-            [
-                {"id": d["id"], "day": d["day"], "headline": d["report"].get("headline") or ""}
-                for d in days[(n - 1) * api.PER_PAGE : n * api.PER_PAGE]
-            ],
-            n,
-            len(days),
-        )
-
-    @app.get("/api/v1/newsletters/{pass_id}")
-    def newsletter_json(pass_id: str) -> dict:
-        row = db.one("SELECT id, time, report FROM passes WHERE id = ?", pass_id)
-        if not row:
-            raise api.Problem(404, NO_NEWSLETTER)
-        report = json.loads(row["report"])
-        return {
-            "id": row["id"],
-            "day": str(report.get("date") or row["time"][:10]),
-            "time": api.iso(parse_time(row["time"])),
-            **report_json(report),
-            "handwritten": [
-                {
-                    "title": str(h.get("title") or ""),
-                    "url": github_url(h.get("url")) or None,
-                    "age_days": h.get("age_days"),
-                    "checks": str(h.get("checks") or ""),
-                    "checks_word": CHECK_WORDS.get(
-                        str(h.get("checks") or ""), str(h.get("checks") or "")
-                    ),
-                    "open_threads": h.get("open_threads") or 0,
-                }
-                for h in report.get("handwritten") or []
-            ],
-            "footer": str(report.get("footer") or ""),
-        }
-
-    @app.get("/api/v1/recommendations")
-    def recommendations_json() -> dict:
-        recs = recommendations(db, bool(s.recommend))
-        when = app.state.delegated()
-        replies = replies_for(db)
-        decided = []
-        for i in recs["waiting"]:
-            for d in i["decisions"] or [whole_issue(i)]:
-                if d["done"]:
-                    continue
-                b = button(rec_target(i, d), when, replies)
-                decided.append(
-                    {
-                        "id": f"{i['repo']}/{i['number']}/{d['route']}",
-                        "title": d["title"],
-                        "what": said(d, WHAT),
-                        "blocks": said(d, BLOCKS),
-                        "paragraphs": [f"{label_word(k)} {t}" if k else t for k, t in d["paras"]],
-                        "sources": [source_words(x) for x in d["sources"]],
-                        "issue_url": github_url(i["url"]) or None,
-                        "raised_text": raised(i),
-                        "delegated_text": b["delegated_text"] if b else None,
-                        "delegate": button_json(b),
-                        "done": done_json(i, d),
-                        **({"review": d["review"]} if "review" in d else {}),
-                    }
-                )
-        done = []
-        for i in recs["done"]:
-            word, tone = outcome(i)
-            done.append(
-                {
-                    "id": f"{i['repo']}/{i['number']}"
-                    + (f"/{i['n']}" if i["kind"] == "decision" else ""),
-                    "title": i["title"],
-                    "repo": i["repo"],
-                    "number": i["number"],
-                    "url": github_url(i["url"]) or None,
-                    "outcome": word,
-                    "tone": tone,
-                    "when": pages.local(i["closed"], s.common.timezone),
-                }
-            )
-        return {
-            "decisions_title": DECISIONS_TITLE,
-            "waiting_title": WAITING_TITLE,
-            "processed_title": PROCESSED_TITLE,
-            "what_label": label_word(WHAT),
-            "blocks_label": label_word(BLOCKS),
-            "decisions_text": recs["count_text"],
-            "decisions": decided,
-            "waiting": [
-                {
-                    "id": f"{i['repo']}/{i['number']}",
-                    "title": i["title"],
-                    "repo": i["repo"],
-                    "number": i["number"],
-                    "url": github_url(i["url"]) or None,
-                    "note": raised(i, "opened"),
-                    "sources": [source_words(x) for x in i["sources"]],
-                }
-                for i in recs["open"]
-            ],
-            "processed": done,
-            "empty_text": recs["empty_text"],
-        }
-
-    @app.post("/api/v1/delegate")
-    async def delegate_json(request: Request) -> dict:
-        """The page's Delegate button, for an item the pages list now."""
-        try:
-            body = json.loads(await request.body())
-        except ValueError as exc:
-            raise api.Problem(400, BODY) from exc
-        if (
-            not isinstance(body, dict)
-            or set(body) != {"repo", "pr", "key"}
-            or not isinstance(body["repo"], str)
-            or not isinstance(body["key"], str)
-            or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
-        ):
-            raise api.Problem(400, BODY)
-        repo, number, key = handed(body["repo"], str(body["pr"]), body["key"])
-        when = hand_over(db, s, repo, number, key, phone=True)
-        return {"delegated_text": delegated_text(when), "message": DELEGATED}
-
-    @app.post("/api/v1/recommendations/done")
-    async def done_from_phone(request: Request) -> dict:
-        """The page's Done button, for a decision the pages list now."""
-        try:
-            body = json.loads(await request.body())
-        except ValueError as exc:
-            raise api.Problem(400, DONE_BODY) from exc
-        if not isinstance(body, dict) or set(body) != {"repo", "pr", "n", "decision_id"}:
-            raise api.Problem(400, DONE_BODY)
-        if (
-            not isinstance(body["decision_id"], str)
-            or not isinstance(body["repo"], str)
-            or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
-            or type(body["n"]) is not int  # pylint: disable=unidiomatic-typecheck
-        ):
-            raise api.Problem(400, DONE_BODY)
-        try:
-            app.state.settle(body["repo"], body["pr"], body["n"], body["decision_id"])
-        except HTTPException as exc:
-            raise api.Problem(exc.status_code, exc.detail) from exc
-        return {"message": MARKED}
-
-    @app.get("/api/v1/lessons")
-    def lessons_json(q: str = "") -> dict:
-        got = db.get("lessons", {})
-        text = lessons_matching(q, got.get("text", ""))
-        return {
-            "configured": bool(s.lessons_repo),
-            "read_at": api.iso(parse_time(got.get("read", ""))),
-            "blocks": [{"kind": k, "text": x} for k, x in lesson_blocks(text)],
-            "content": lesson_content(text),
-            "packages": [
-                {"package": b["package"], "bumps": b["bumps"], "trouble": b["trouble"]}
-                for b in biting(db, q)
-            ],
-        }

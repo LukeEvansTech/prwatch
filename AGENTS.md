@@ -5,8 +5,9 @@ what it shows and how to run it; this file holds what the code does not say.
 
 - Pipeline: `prwatch/sweep.py` `run()` reads each account from GitHub (`github.py`), the
   sweep's records from the log store (`logs.py`) and its lessons file, and stores them.
-  Pages: `web.py` and `templates/`. The scheduler, storage helpers, HTTP client and metrics
-  come from `fieldkit`; change them there, not here.
+  Pages: `web.py` and `templates/`; the phone's JSON: `phone.py`; what both show: `views.py`.
+  The scheduler, storage helpers, HTTP client and metrics come from `fieldkit`; change them
+  there, not here.
 - The pass record's shape (in the readme) is a contract with the sweep's own repository. Add fields;
   never rename or remove one without changing both sides.
 - Deployed on a home cluster, which alerts on `prwatch_last_success_timestamp_seconds` from
