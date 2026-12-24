@@ -13,7 +13,7 @@ from fieldkit import net
 
 API = "https://api.github.com"
 PAGE = 100
-MAX_PAGES = 10  # the search API stops at 1,000 results
+MAX_PAGES = 10  # the search and check-run APIs stop at 1,000 results
 
 
 def _get(path: str, token: str, **params: Any) -> Any:
@@ -28,45 +28,47 @@ def _get(path: str, token: str, **params: Any) -> Any:
     return json.loads(r.body)
 
 
-def open_prs(owner: str, token: str) -> list[dict]:
-    """Every open pull request in every repository of one account the token can read."""
-    out: list[dict] = []
+def _pages(path: str, key: str, token: str, **params: Any) -> list[dict]:
+    """Every entry of a list GitHub answers in pages, each once: a page can repeat the end of
+    the one before when something new arrives between the two reads."""
+    out: dict[int, dict] = {}
+    read = 0
     for page in range(1, MAX_PAGES + 1):
-        got = _get(
-            "search/issues", token, q=f"is:pr is:open user:{owner}", per_page=PAGE, page=page
-        )
+        got = _get(path, token, **params, per_page=PAGE, page=page)
         if got.get("incomplete_results"):
             raise ValueError("GitHub returned an incomplete search")
-        for i in got["items"]:
-            out.append(
-                {
-                    "repo": i["repository_url"].split("/repos/", 1)[1],
-                    "number": int(i["number"]),
-                    "title": i["title"],
-                    "author": i["user"]["login"],
-                    "url": i["html_url"],
-                    "draft": bool(i.get("draft")),
-                    "created": i["created_at"],
-                    "updated": i["updated_at"],
-                }
-            )
-        if len(out) >= int(got["total_count"]) or not got["items"]:
-            return out
-    raise ValueError("more open pull requests than one search can list")
+        read += len(got[key])
+        out.update((i["id"], i) for i in got[key])
+        if read >= int(got["total_count"]) or not got[key]:
+            return list(out.values())
+    raise ValueError(f"more {key} than GitHub will list")
+
+
+def open_prs(owner: str, token: str) -> list[dict]:
+    """Every open pull request in every repository of one account the token can read."""
+    return [
+        {
+            "repo": i["repository_url"].split("/repos/", 1)[1],
+            "number": int(i["number"]),
+            "title": i["title"],
+            "author": i["user"]["login"],
+            "url": i["html_url"],
+            "draft": bool(i.get("draft")),
+            "created": i["created_at"],
+            "updated": i["updated_at"],
+        }
+        for i in _pages("search/issues", "items", token, q=f"is:pr is:open user:{owner}")
+    ]
 
 
 def marked(owner: str, mark: str, token: str) -> list[dict]:
     """What a survey left in one account, newest first: issues labelled ``mark`` and pull
-    requests from a branch named ``mark/...``, open or not.
-    shortcut: the newest 50 of each; page when a survey's history needs to go further back."""
+    requests from a branch named ``mark/...``, open or not."""
     out: list[dict] = []
     for kind, q in (("issue", f'is:issue label:"{mark}"'), ("pr", f"is:pr head:{mark}")):
-        got = _get(
-            "search/issues", token, q=f"{q} user:{owner}", per_page=50, sort="created", order="desc"
-        )
-        if got.get("incomplete_results"):
-            raise ValueError("GitHub returned an incomplete search")
-        for hit in got["items"]:
+        for hit in _pages(
+            "search/issues", "items", token, q=f"{q} user:{owner}", sort="created", order="desc"
+        ):
             i = hit
             if kind == "issue" and hit["state"] == "open":
                 # The search index can lag by several revisions. Never bind a
@@ -117,20 +119,19 @@ BAD = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"
 
 def checks(repo: str, sha: str, token: str) -> tuple[str, str]:
     """The state of a commit's check runs and statuses: ('green' | 'red' | 'pending' | 'none',
-    the failing names). shortcut: every check counts, required or not, and only the first 100
-    of each kind are read; the loop's own verdict (required rows, soak, plans) is shown beside
-    it when the loop has looked at the pull request."""
+    the failing names). shortcut: every check counts, required or not; the loop's own verdict
+    (required rows, soak, plans) is shown beside it when the loop has looked at the pull request.
+    """
     try:
-        runs = _get(f"repos/{repo}/commits/{sha}/check-runs", token, per_page=PAGE)["check_runs"]
+        runs = _pages(f"repos/{repo}/commits/{sha}/check-runs", "check_runs", token)
     except net.StatusError as e:
         if e.status != 403:
             raise
         # shortcut: a personal token cannot read check runs in a private repository (only a
         # GitHub App can), so read the workflow runs instead; checks other apps post are then
         # not counted. Goes away when the app reads through a GitHub App.
-        got = _get(f"repos/{repo}/actions/runs", token, head_sha=sha, per_page=PAGE)
-        runs = got["workflow_runs"]
-    status = _get(f"repos/{repo}/commits/{sha}/status", token, per_page=PAGE)["statuses"]
+        runs = _pages(f"repos/{repo}/actions/runs", "workflow_runs", token, head_sha=sha)
+    status = _pages(f"repos/{repo}/commits/{sha}/status", "statuses", token)
     failing = [r["name"] for r in runs if r["conclusion"] in BAD]
     failing += [s["context"] for s in status if s["state"] in BAD]
     waiting = [r for r in runs if r["status"] != "completed"]
@@ -152,9 +153,9 @@ def default_branch(repo: str, token: str) -> str:
 
 
 def branches(repo: str, prefix: str, token: str) -> list[tuple[str, str]]:
-    """(name, tip commit) of each branch whose name starts with ``prefix``.
-    shortcut: the first 100; page when one prefix ever holds more."""
-    got = _get(f"repos/{repo}/git/matching-refs/heads/{quote(prefix)}", token, per_page=PAGE)
+    """(name, tip commit) of each branch whose name starts with ``prefix``. This one list
+    GitHub answers whole: it takes no page."""
+    got = _get(f"repos/{repo}/git/matching-refs/heads/{quote(prefix)}", token)
     return [(r["ref"].removeprefix("refs/heads/"), r["object"]["sha"]) for r in got]
 
 
