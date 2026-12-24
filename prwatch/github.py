@@ -100,6 +100,7 @@ def pull(repo: str, number: int, token: str) -> dict:
     p = _get(f"repos/{repo}/pulls/{number}", token)
     return {
         "repo": p["base"]["repo"]["full_name"],  # its name now, if the repository was renamed
+        "repo_id": int(p["base"]["repo"]["id"]),  # stays the same when the name changes
         "head_ref": p["head"]["ref"],
         "head_sha": p["head"]["sha"],
         "same_repo": bool(p["head"]["repo"])
