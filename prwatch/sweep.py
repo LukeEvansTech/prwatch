@@ -298,7 +298,7 @@ def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
         if not mine:
             return 0
         run_id = _run(db, s, trigger)
-        opener.run(s)  # after the run is closed: nothing it does is part of the outcome
+        opener.run(db, s)  # after the run is closed: nothing it does is part of the outcome
         return run_id
 
 

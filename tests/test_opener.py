@@ -9,8 +9,11 @@ from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
+from fastapi.testclient import TestClient
 from fieldkit import net
 from prwatch import config, opener
+from prwatch.db import open_db
+from prwatch.web import create_app
 
 REPO = "acme/shop"
 READ, WRITE = "r" * 9, "w" * 9  # not a real token's shape
@@ -21,7 +24,7 @@ def days_ago(n):
 
 
 @pytest.fixture
-def hub(monkeypatch):
+def hub(monkeypatch, tmp_path):
     """branches: name -> {message, age (days), ahead, pulls (already there)}; calls: every request."""
     for name in list(__import__("os").environ):
         if name.startswith("PRWATCH_"):
@@ -30,7 +33,9 @@ def hub(monkeypatch):
     monkeypatch.setenv("PRWATCH_OPEN_TOKEN", WRITE)
     monkeypatch.setenv("PRWATCH_OPEN_REPOS", REPO)
     monkeypatch.setenv("PRWATCH_OPEN_PREFIXES", "fixes/")
-    state = SimpleNamespace(branches={}, calls=[], opened=[], post_status=None)
+    state = SimpleNamespace(
+        branches={}, calls=[], opened=[], post_status=None, db=open_db(tmp_path / "opener.db")
+    )
 
     def request(method, url, *, params=None, bearer=None, json_body=None, **_):
         path = unquote(url.split("/repos/" + REPO, 1)[1])
@@ -76,8 +81,8 @@ def hub(monkeypatch):
 def test_a_pushed_branch_gets_one_pull_request_from_its_tip_commit(hub, caplog):
     hub.branches = {"fixes/a": {"message": "fix: widen the gate\n\nIt was too narrow.\n"}}
     with caplog.at_level(logging.INFO):
-        assert opener.run(config.load()) == 1
-        assert opener.run(config.load()) == 0  # it has one now
+        assert opener.run(hub.db, config.load()) == 1
+        assert opener.run(hub.db, config.load()) == 0  # it has one now
     assert hub.opened == [
         {
             "title": "fix: widen the gate",
@@ -92,7 +97,7 @@ def test_a_pushed_branch_gets_one_pull_request_from_its_tip_commit(hub, caplog):
 def test_each_token_does_only_its_own_job_and_neither_is_logged(hub, caplog):
     hub.branches = {"fixes/a": {"message": "fix: one"}}
     with caplog.at_level(logging.DEBUG):
-        opener.run(config.load())
+        opener.run(hub.db, config.load())
     assert {t for m, _, t in hub.calls if m == "GET"} == {READ}
     assert [t for m, _, t in hub.calls if m != "GET"] == [WRITE]
     assert READ not in caplog.text and WRITE not in caplog.text
@@ -109,7 +114,7 @@ def test_each_token_does_only_its_own_job_and_neither_is_logged(hub, caplog):
 )
 def test_a_branch_with_a_pull_request_or_nothing_new_or_gone_stale_is_left(hub, branch):
     hub.branches = {"fixes/a": branch}
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert not hub.opened and all(m == "GET" for m, _, _ in hub.calls)
 
 
@@ -130,15 +135,15 @@ def test_a_branch_with_a_pull_request_or_nothing_new_or_gone_stale_is_left(hub, 
 )
 def test_text_that_must_not_be_published_is_refused_with_the_reason(hub, caplog, message, why):
     hub.branches = {"fixes/a": {"message": message}}
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert not hub.opened
     assert f"{REPO} fixes/a: refused: " in caplog.text and why in caplog.text
 
 
 def test_at_most_three_are_opened_in_one_sweep(hub):
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
-    assert opener.run(config.load()) == 3
-    assert opener.run(config.load()) == 2
+    assert opener.run(hub.db, config.load()) == 3
+    assert opener.run(hub.db, config.load()) == 2
 
 
 @pytest.mark.parametrize(
@@ -147,21 +152,21 @@ def test_at_most_three_are_opened_in_one_sweep(hub):
 def test_nothing_is_asked_of_github_unless_all_three_settings_are_there(hub, monkeypatch, missing):
     hub.branches = {"fixes/a": {"message": "fix: one"}}
     monkeypatch.delenv(missing)
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert not hub.calls
 
 
 def test_the_write_token_never_stands_in_for_a_missing_read_token(hub, monkeypatch):
     hub.branches = {"fixes/a": {"message": "fix: one"}}
     monkeypatch.delenv("PRWATCH_GITHUB_TOKEN_ACME")
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert not hub.calls  # no read with the write token
 
 
 def test_a_failed_open_is_one_log_line_and_the_next_branch_is_still_tried(hub, caplog):
     hub.branches = {n: {"message": "fix: one"} for n in ("fixes/a", "fixes/b", "other/c")}
     hub.post_status = 422
-    assert opener.run(config.load()) == 0  # and it did not raise
+    assert opener.run(hub.db, config.load()) == 0  # and it did not raise
     assert f"{REPO} fixes/a: failed: 422" in caplog.text
     assert f"{REPO} fixes/b: failed: 422" in caplog.text
     assert "other/c" not in caplog.text  # not a listed prefix
@@ -171,7 +176,7 @@ def test_a_failed_open_is_one_log_line_and_the_next_branch_is_still_tried(hub, c
 def test_an_answer_that_may_have_opened_one_counts_as_one_of_the_three(hub):
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
     hub.post_status = 502
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert sum(m == "POST" for m, _, _ in hub.calls) == 3
 
 
@@ -193,7 +198,7 @@ def test_a_branch_that_keeps_failing_does_not_use_up_the_three(hub, monkeypatch)
         return real(repo, branch, *rest)
 
     monkeypatch.setattr(opener, "_open", flaky)
-    assert opener.run(config.load()) == 2
+    assert opener.run(hub.db, config.load()) == 2
     assert [o["head"] for o in hub.opened] == ["fixes/3", "fixes/4"]
 
 
@@ -206,20 +211,19 @@ def test_an_open_that_died_unanswered_counts_as_one_of_the_three(hub, monkeypatc
         raise net.GaveUp("timed out")
 
     monkeypatch.setattr(opener, "_open", lost)
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert len(posts) == 3
 
 
 def test_a_write_token_refused_once_is_not_tried_on_every_branch(hub):
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in range(5)}
     hub.post_status = 403
-    assert opener.run(config.load()) == 0
+    assert opener.run(hub.db, config.load()) == 0
     assert sum(m == "POST" for m, _, _ in hub.calls) == 1
 
 
 def test_a_sweep_ends_the_same_whether_or_not_an_open_failed(hub, monkeypatch, tmp_path):
     from prwatch import sweep  # pylint: disable=import-outside-toplevel
-    from prwatch.db import open_db  # pylint: disable=import-outside-toplevel
 
     monkeypatch.setenv("PRWATCH_DATA", str(tmp_path))
     monkeypatch.setenv("PRWATCH_OWNERS", "acme")
@@ -234,33 +238,31 @@ def test_a_sweep_ends_the_same_whether_or_not_an_open_failed(hub, monkeypatch, t
 
 
 def test_a_clean_run_is_timed_and_a_failed_one_is_not(hub, monkeypatch):
-    monkeypatch.setattr(opener, "last_success", 0.0)
     hub.branches = {"fixes/a": {"message": "fix: a"}}
     hub.post_status = 403
-    opener.run(config.load())
-    assert opener.last_success == 0.0  # the write token was refused
+    opener.run(hub.db, config.load())
+    assert opener.last_success(hub.db) == 0.0  # the write token was refused
     hub.post_status = 500
-    opener.run(config.load())
-    assert opener.last_success == 0.0  # the open failed
+    opener.run(hub.db, config.load())
+    assert opener.last_success(hub.db) == 0.0  # the open failed
     hub.branches = {"fixes/a": {"message": "fix: a\n\nCo-authored-by: someone"}}
-    opener.run(config.load())
-    refused = opener.last_success  # text that needs a person is not a failure
+    opener.run(hub.db, config.load())
+    refused = opener.last_success(hub.db)  # text that needs a person is not a failure
     assert refused > 0 and not hub.opened
-    monkeypatch.setattr(opener, "last_success", 0.0)
+    hub.db.put("opener_last_success", 0)
     hub.post_status = None
     hub.branches = {}
-    opener.run(config.load())
-    assert opener.last_success > 0  # nothing waiting is a good run
-    monkeypatch.setattr(opener, "last_success", 0.0)
+    opener.run(hub.db, config.load())
+    assert opener.last_success(hub.db) > 0  # nothing waiting is a good run
+    hub.db.put("opener_last_success", 0)
     monkeypatch.delenv("PRWATCH_GITHUB_TOKEN_ACME")
-    opener.run(config.load())
-    assert opener.last_success == 0.0  # the branches could not be read
+    opener.run(hub.db, config.load())
+    assert opener.last_success(hub.db) == 0.0  # the branches could not be read
     monkeypatch.delenv("PRWATCH_OPEN_TOKEN")
     assert not opener.enabled(config.load())
 
 
-def test_a_run_that_stopped_at_three_before_the_last_repository_is_not_timed(hub, monkeypatch):
-    monkeypatch.setattr(opener, "last_success", 0.0)
+def test_a_run_that_stopped_at_three_before_the_last_repository_is_not_timed(hub):
     hub.branches = {f"fixes/{n}": {"message": f"fix: {n}"} for n in "abcd"}
     s = config.load()
     two = SimpleNamespace(
@@ -269,8 +271,22 @@ def test_a_run_that_stopped_at_three_before_the_last_repository_is_not_timed(hub
         open_prefixes=s.open_prefixes,
         token=s.token,
     )
-    assert opener.run(two) == 3 and opener.last_success == 0.0
-    assert opener.run(s) == 1 and opener.last_success > 0  # one repository: all of it was read
+    assert opener.run(hub.db, two) == 3 and opener.last_success(hub.db) == 0.0
+    assert (
+        opener.run(hub.db, s) == 1 and opener.last_success(hub.db) > 0
+    )  # one repository: all of it was read
+
+
+def test_the_last_clean_run_is_still_known_after_a_restart(hub, tmp_path):
+    opener.run(hub.db, config.load())
+    when = opener.last_success(hub.db)
+    again = open_db(tmp_path / "opener.db")  # what a new process opens
+    s = config.load()
+    assert when > 0
+    assert opener.last_success(again) == when
+    served = TestClient(create_app(s, again)).get("/metrics").text
+    value = float(served.split("\nprwatch_open_last_success_timestamp_seconds ")[1].split()[0])
+    assert value == pytest.approx(when, abs=1)
 
 
 def test_a_repository_named_twice_is_looked_in_once(hub, monkeypatch):
