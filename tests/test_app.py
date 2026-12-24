@@ -57,6 +57,7 @@ def env(tmp_path, monkeypatch):
             raise TimeoutError("GitHub down")
         return {
             "repo": state.get("renamed", repo),
+            "repo_id": state.get("ids", {}).get(repo, 1),
             "head_ref": "renovate/widget",
             "head_sha": "abc",
             "same_repo": True,
@@ -473,6 +474,48 @@ def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
     state["passes"] = [record(actions=[act])]  # the log store still names the old repository
     sweep.run(db, s)
     assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+
+
+def test_a_pull_request_closed_before_a_rename_and_reopened_after_it_is_one(env):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "closed", "why": "ok"}
+    state["passes"] = [record(actions=[act])]
+    sweep.run(db, s)
+    state["open"], state["ended"] = [], {1: "closed", 2: "merged"}
+    sweep.run(db, s)
+    state["open"], state["ended"] = [{**found(1), "repo": f"{OWNER}/store"}], {}
+    state["renamed"] = f"{OWNER}/store"
+    sweep.run(db, s)
+    assert [tuple(r) for r in db.all("SELECT repo, number, state FROM prs ORDER BY number")] == [
+        (f"{OWNER}/store", 1, "open"),
+        (f"{OWNER}/store", 2, "merged"),
+    ]
+    assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+
+
+def test_a_row_stored_before_repository_ids_follows_a_rename_too(env):
+    s, db, state = env
+    sweep.run(db, s)
+    db.run("UPDATE prs SET repo_id = NULL, state = 'closed' WHERE number = 2")
+    state["open"] = [found(1)]
+    sweep.run(db, s)  # the repository is read once more under the name it had
+    state["open"] = [{**found(n), "repo": f"{OWNER}/store"} for n in (1, 2)]
+    state["renamed"] = f"{OWNER}/store"
+    sweep.run(db, s)
+    assert [r["repo"] for r in db.all("SELECT repo FROM prs")] == [f"{OWNER}/store"] * 2
+
+
+def test_a_new_repository_under_an_old_name_keeps_its_own_pull_requests(env):
+    s, db, state = env
+    sweep.run(db, s)
+    db.run("UPDATE prs SET state = 'closed'")
+    # shop became store, and another repository is called shop now
+    state["ids"] = {f"{OWNER}/shop": 2}
+    state["open"] = [{**found(1), "repo": f"{OWNER}/store"}, found(9)]
+    sweep.run(db, s)
+    assert db.get("renames", {}) == {}
+    rows = db.all("SELECT repo, number, repo_id FROM prs WHERE state = 'open' ORDER BY number")
+    assert [tuple(r) for r in rows] == [(f"{OWNER}/store", 1, 1), (f"{OWNER}/shop", 9, 2)]
 
 
 def test_repository_names_ignore_case_and_the_lessons_account_has_its_token(env, monkeypatch):

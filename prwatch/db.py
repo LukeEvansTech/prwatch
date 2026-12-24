@@ -105,6 +105,8 @@ CREATE TABLE IF NOT EXISTS loop_runs (
 
 def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
+    # GitHub's id for the repository, which a rename does not change. NULL until read again.
+    add_column(c, "prs", "repo_id", "INTEGER")
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):

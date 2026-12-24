@@ -44,10 +44,15 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
         raise ValueError("no token for this account")
     found = github.open_prs(owner, token)
     stamp, partial = runs.now(), False
+    followed: set[str] = set()
     for p in found:
         try:
             # The name the search gave is the one it is stored under, whatever it is now.
-            p.update({**github.pull(p["repo"], p["number"], token), "repo": p["repo"]})
+            read = github.pull(p["repo"], p["number"], token)
+            p.update({**read, "repo": p["repo"]})
+            if read["repo"].lower() == p["repo"].lower() and p["repo"] not in followed:
+                followed.add(p["repo"])
+                _follow(db, read["repo_id"], p["repo"], token)
             p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
@@ -72,8 +77,6 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
         watched = {o.lower() for o in s.owners}
         # Moved to an account that is not watched: it keeps its old name here, which GitHub
         # still answers for, or no later read would ever find it again.
-        # shortcut: a pull request closed before a rename and reopened after it shows twice;
-        # fix when GitHub's repository id is stored beside the name.
         if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
             repo = end["repo"]
             _renamed(db, row["repo"], repo)
@@ -89,17 +92,37 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             partial = True
             continue
         db.run(
-            "UPDATE prs SET state = ?, closed_at = ?, merged_by = ?, title = ?, last_seen = ?"
+            "UPDATE prs SET state = ?, closed_at = ?, merged_by = ?, title = ?, last_seen = ?,"
+            " repo_id = ?"
             " WHERE repo = ? AND number = ?",
             end["state"],
             end["closed_at"],
             end["merged_by"],
             end["title"],
             stamp,
+            end["repo_id"],
             repo,
             row["number"],
         )
     return len(found), partial
+
+
+def _follow(db: DB, repo_id: int, name: str, token: str) -> None:
+    """Bring what is stored for a repository under any earlier name to the name it has now: a
+    pull request closed before a rename and reopened after it is one pull request."""
+    db.run("UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL", repo_id, name)
+    for row in db.all(
+        "SELECT repo, MIN(number) number FROM prs WHERE repo_id = ? AND repo != ? GROUP BY repo",
+        repo_id,
+        name,
+    ):
+        try:  # another repository may have taken the old name since: only GitHub knows
+            leads_here = github.pull(row["repo"], row["number"], token)["repo_id"] == repo_id
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            log.warning("%s not followed to %s: %s", row["repo"], name, _why(e))
+            continue
+        if leads_here:
+            _renamed(db, row["repo"], name)
 
 
 def _renamed(db: DB, old: str, new: str) -> None:
@@ -135,7 +158,7 @@ def _renamed(db: DB, old: str, new: str) -> None:
 
 def _store(db: DB, p: dict, stamp: str) -> None:
     cols = ("title", "author", "url", "draft", "created", "updated")
-    more = ("head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
+    more = ("repo_id", "head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
     have = [c for c in more if c in p]  # a pull request read only in part keeps what it had
     # The search can still list a pull request that has just ended; its own read knows better.
     # When that read failed, what is stored (open, or a known outcome) stays as it is.
