@@ -288,6 +288,7 @@ def test_zero_is_not_a_whole_issue_delegation(survey):
 
 def test_search_hit_must_be_confirmed_against_current_issue(monkeypatch):
     result = {
+        "id": 1,
         "repository_url": "https://api.github.com/repos/acme/shop",
         "number": 5,
         "state": "open",
@@ -302,7 +303,8 @@ def test_search_hit_must_be_confirmed_against_current_issue(monkeypatch):
     def get(path, token, **params):
         assert token == "token"
         if path == "search/issues":
-            return {"items": [result] if "is:issue" in params["q"] else []}
+            items = [result] if "is:issue" in params["q"] else []
+            return {"total_count": len(items), "items": items}
         assert path == "repos/acme/shop/issues/5"
         return {**result, "body": "## 2. Final", "updated_at": "2026-01-03T00:00:00Z"}
 

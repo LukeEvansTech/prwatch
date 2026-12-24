@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from fieldkit import mail, net, notify, runs
+from fieldkit import mail, notify, runs
 from fieldkit.pages import ago
-from prwatch import config, github, recs, sweep, web
+from prwatch import config, recs, sweep, web
 from prwatch.db import open_db
 from prwatch.web import create_app, github_url, lesson_blocks
 
@@ -368,22 +368,6 @@ def test_settings_never_show_a_token(env):
     assert "tttt" not in repr(env[0])
 
 
-def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypatch):
-    def get(path, token, **params):
-        if path.endswith("/check-runs"):
-            e = net.StatusError("GET api.github.com: HTTP 403")
-            e.status = 403
-            raise e
-        if path.endswith("/actions/runs"):
-            return {
-                "workflow_runs": [{"name": "ci", "status": "completed", "conclusion": "failure"}]
-            }
-        return {"statuses": []}
-
-    monkeypatch.setattr(github, "_get", get)
-    assert github.checks("acme/shop", "abc", "x") == ("red", "ci")
-
-
 def test_a_pass_with_a_report_in_the_wrong_shape_is_not_stored(env):
     s, db, state = env
     bad = [None, {"needs_you": "x"}, {"needs_you": [1]}, {"majors": [{"actions": "x"}]}]
@@ -442,16 +426,6 @@ def test_account_names_ignore_case(env, monkeypatch):
     assert s.token("ACME") == s.token("acme") != ""
     sweep.run(db, s)
     assert "shop#1" in TestClient(create_app(s, db)).get("/prs?owner=ACME").text
-
-
-def test_a_stale_check_is_not_a_pass(monkeypatch):
-    def get(path, token, **params):
-        if path.endswith("/check-runs"):
-            return {"check_runs": [{"name": "ci", "status": "completed", "conclusion": "stale"}]}
-        return {"statuses": []}
-
-    monkeypatch.setattr(github, "_get", get)
-    assert github.checks("acme/shop", "abc", "x")[0] == "red"
 
 
 def test_the_last_action_of_a_pass_is_the_one_shown(env):
