@@ -39,8 +39,10 @@ def _pages(path: str, key: str, token: str, **params: Any) -> list[dict]:
             raise ValueError("GitHub returned an incomplete search")
         read += len(got[key])
         out.update((i["id"], i) for i in got[key])
-        if read >= int(got["total_count"]) or not got[key]:
+        if read >= int(got["total_count"]):
             return list(out.values())
+        if not got[key]:
+            raise ValueError(f"GitHub stopped short: {read} of {got['total_count']} {key}")
     raise ValueError(f"more {key} than GitHub will list")
 
 

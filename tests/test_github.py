@@ -83,3 +83,16 @@ def test_a_list_too_long_to_read_whole_is_a_failed_read(monkeypatch):
     monkeypatch.setattr(github, "_get", lambda path, token, **p: long(p))
     with pytest.raises(ValueError, match="more items than"):
         github.open_prs("acme", "x")
+
+
+def test_an_empty_page_before_the_end_is_a_failed_read(monkeypatch):
+    good = [
+        {"id": n, "name": "ci", "status": "completed", "conclusion": "success"} for n in range(100)
+    ]
+    lists = {
+        "check-runs": lambda p: {"total_count": 150, "check_runs": good if p["page"] == 1 else []},
+        "status": paged("statuses", []),
+    }
+    monkeypatch.setattr(github, "_get", lambda path, token, **p: lists[path.rsplit("/", 1)[1]](p))
+    with pytest.raises(ValueError, match="100 of 150 check_runs"):
+        github.checks("acme/shop", "abc", "x")
