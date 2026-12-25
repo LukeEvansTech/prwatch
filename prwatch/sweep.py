@@ -19,7 +19,7 @@ from fieldkit.db import DB
 
 from . import github, logs, opener
 from .config import Settings
-from .recs import remember
+from .recs import is_number, remember
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -182,6 +182,8 @@ def store_pass(db: DB, rec: dict) -> bool:
     renames = db.get("renames", {})
     try:
         body = json.loads(rec["pass"])
+        if not all(is_number(a["pr"]) for a in body["actions"]):
+            return False
         pass_id = str(rec.get("id") or rec["rec"])
         actions = [
             (
@@ -189,7 +191,7 @@ def store_pass(db: DB, rec: dict) -> bool:
                 n,
                 rec["_time"],
                 renames.get(str(a["repo"]).lower(), str(a["repo"])),
-                int(a["pr"]),
+                a["pr"],
                 str(a["action"]),
                 str(a["why"]),
                 str(a.get("package") or ""),
@@ -210,7 +212,7 @@ def store_pass(db: DB, rec: dict) -> bool:
             if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
                 return False
         report = json.dumps(report)
-    except (AttributeError, KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return False
     # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
     # Only a pass seen for the first time settles it, so a decision put back stays back.

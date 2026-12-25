@@ -558,6 +558,7 @@ def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
     sweep.run(db, s)
     client = TestClient(create_app(s, db), follow_redirects=False)
     assert client.get("/").text.count("to the loop</button>") == 2
+    assert f">{OWNER}/shop#2</span>" in client.get("/").text  # what the button hands over
     assert client.get("/delegations").json() == []
     form = {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}
     assert client.post("/delegate", data=form).status_code == 303
@@ -601,11 +602,85 @@ def test_a_report_item_names_what_the_button_sends():
     assert views.target({"key": "mam"}) == {"repo": "", "pr": 0, "key": "mam"}
     linked = views.target({"url": link + "#issuecomment-1"})
     assert linked == {"repo": "acme/shop", "pr": 7, "key": "pr"}
-    assert views.target({"key": "plan", "repo": "acme/shop", "pr": 7})["key"] == "plan"
+    plan = {"key": "plan", "repo": "acme/shop", "pr": 7}
+    for url in (link, link + "/checks", link + "?w=1", "https://github.com/acme/shop/issues/7"):
+        assert views.target({**plan, "url": url}) == plan, url
     assert views.target({"key": "Not A Key", "url": "https://example.com/acme/shop/pull/7"}) is None
     # Fields naming one pull request and a link to another: no button.
     assert views.target({"repo": "acme/other", "pr": 12, "url": link}) is None
     assert views.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
+    # So do fields with no link, and a link to anything but that pull request or issue.
+    assert views.target(plan) is None
+    for url in (
+        "https://github.com/acme/shop/issues/8",
+        "https://github.com/acme/other/issues/7",
+        "https://github.com/acme/shop/actions/runs/7",
+        "https://github.com/acme/shop",
+        link + "/../8",
+        "https://example.com/acme/shop/pull/7",
+    ):
+        assert views.target({**plan, "url": url}) is None, url
+    assert views.target({**plan, "pr": True, "url": "https://github.com/acme/shop/issues/1"}) == {
+        "repo": "",
+        "pr": 0,
+        "key": "plan",
+    }
+
+
+def test_a_recommendations_key_names_its_issue_and_a_link_has_to_agree():
+    need = {"key": "rec-105-2", "repo": "acme/shop"}
+    sent = {"repo": "acme/shop", "pr": 105, "key": "rec-2"}
+    issue = "https://github.com/acme/shop/issues/"
+    assert views.target(need) == sent
+    assert views.target({**need, "pr": 105}) == sent
+    assert views.target({**need, "url": issue + "105"}) == sent
+    assert views.target({**need, "url": issue + "106"}) is None
+    assert views.target({**need, "url": "https://github.com/acme/shop/actions"}) is None
+    # Handed on as a pull request of its own, the entry is about that pull request.
+    pull = {"pr": 9, "url": "https://github.com/acme/shop/pull/9"}
+    assert views.target({**need, **pull}) == {"repo": "acme/shop", "pr": 9, "key": "rec-105-2"}
+
+
+@pytest.mark.parametrize("number", ["0", "-1", "10000000", "1e999", "1.5", "true", '"1"', "null"])
+def test_a_pass_with_an_action_on_no_real_number_is_skipped_and_the_rest_are_read(env, number):
+    s, db, state = env
+    act = {"repo": f"{OWNER}/shop", "pr": 1, "action": "merged", "why": "ok"}
+    bad = record(run="run-2", actions=[act])
+    bad["pass"] = bad["pass"].replace('"pr": 1', f'"pr": {number}')
+    state["passes"] = [bad, record(actions=[{**act, "pr": 9999999}])]
+    run_id = sweep.run(db, s)
+    assert [r["id"] for r in db.all("SELECT id FROM passes")] == ["run-1"]
+    assert [r["pr"] for r in db.all("SELECT pr FROM actions")] == [9999999]
+    row = db.one(
+        "SELECT error, partial FROM run_sources WHERE run_id = ? AND name = 'loop records'", run_id
+    )
+    assert row["error"] is None and row["partial"]
+
+
+def test_a_press_for_a_pull_request_that_is_not_listed_is_refused(env):
+    s, db, state = env
+    need = {
+        "key": "pr",
+        "repo": "acme/other",
+        "pr": 7,
+        "url": "https://github.com/acme/other/pull/7",
+        "title": "other#7",
+        "why": "w",
+    }
+    state["passes"] = [record(report={"date": "2026-01-02", "needs_you": [need]})]
+    state["ended"] = {2: "merged"}
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    for repo, number, status in (
+        (f"{OWNER}/shop", "1", 303),  # open
+        ("acme/other", "7", 303),  # in the last report
+        (f"{OWNER}/shop", "2", 404),  # merged
+        (f"{OWNER}/shop", "99", 404),
+        ("acme/nowhere", "1", 404),
+    ):
+        form = {"repo": repo, "pr": number, "key": "pr"}
+        assert client.post("/delegate", data=form).status_code == status, form
+    assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 2
 
 
 BODY = """Survey of the window.

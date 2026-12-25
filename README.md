@@ -21,6 +21,7 @@ from a signed-in page.
 - **Needs you**: what the sweep's last pass handed over, each with why, the page to act on and
   the command to paste. **Delegate to the loop** hands an item back to the sweep
   as your go-ahead for that one item; an open pull request's own page has the same button.
+  The pull request or issue it hands over is written beside it.
 - **Pull requests**: every open pull request, its checks, whose it is (the sweep's or
   hand-written) and the last thing the sweep did to it.
 - **History**: everything the sweep did, by pull request, package and outcome, and the pull
@@ -77,6 +78,14 @@ The pass record is one log line with `event` `pass`, an `id`, and `pass`, a JSON
   }
 }
 ```
+
+Every action's `pr` is a whole number from 1 to 9999999; a record with any other is skipped.
+
+An entry of `needs_you` has a `key`, a `title`, a `why`, a `url`, and `repo` and `pr` when it is
+about one pull request. With `repo` and `pr` it gets a Delegate button only when its `url` is the
+GitHub link of that same pull request or issue, or of a page under it such as `/checks`. An entry
+keyed `rec-<issue>` or `rec-<issue>-<section>` names its issue in the key: it needs only `repo`,
+and a GitHub `url`, when it has one, has to lead to that issue.
 
 ## Pull requests for pushed branches
 
