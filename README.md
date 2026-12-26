@@ -130,6 +130,11 @@ Sent to the phone app when Apple's push settings are there (`APNS_KEY_ID`, `APNS
 One failed run that the next puts right sends nothing. An alert that arrived nowhere is
 tried again at the next failure.
 
+A phone that has not opened the app for 90 days is dropped at the next alert and registers again
+when it is opened. `APNS_KEEP_DAYS` changes the number of days; `0` keeps every phone.
+`python -m prwatch push-forget DEVICE` removes one phone: `DEVICE` is the start of its token, the
+8 characters the log shows for each alert sent to it.
+
 ## Run it
 
 ```sh
@@ -138,6 +143,7 @@ python -m pytest -q
 export PRWATCH_OWNERS=acme PRWATCH_GITHUB_TOKEN_ACME=...
 python -m prwatch sweep
 python -m prwatch serve
+python -m prwatch push-forget a1b2c3d4  # remove the one phone whose token starts with that
 ```
 
 Sign-in is not part of the app: it is meant to sit behind a gateway that signs people in.
