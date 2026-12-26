@@ -147,6 +147,8 @@ python -m prwatch push-forget a1b2c3d4  # remove the one phone whose token start
 ```
 
 Sign-in is not part of the app: it is meant to sit behind a gateway that signs people in.
+`serve` listens on this machine only (`127.0.0.1`). `PRWATCH_BIND` names another address, and the
+container image sets it to `0.0.0.0`; anything but this machine needs that gateway in front.
 The pages answer only to the host of `PRWATCH_PUBLIC_URL`, the names in `PRWATCH_ALLOWED_HOSTS`
 (comma-separated) and localhost; with neither set any host is answered and a warning is logged.
 `/health` and `/metrics` answer under any host; `/delegations` answers under those names only, so
