@@ -3,6 +3,7 @@ each ended. Read by the pages and the phone's JSON alike."""
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -37,12 +38,16 @@ def is_number(value: object) -> bool:
 
 def _plain(text: str) -> str:
     """Markdown from an issue as plain words: link text without its address, no emphasis."""
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\[\]]{0,300})\]\([^)]{0,300}\)", r"\1", text)
     return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text)).strip()
 
 
-# A markdown link, then the upstream subject if a dash and backticked words follow it.
-SOURCE_LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]*)\)(?:\s*[—–-]\s*`([^`\n]{1,200})`)?")
+# A markdown link, then the upstream subject if a dash and backticked words follow it. Here and in
+# _plain a link's text holds no bracket and each part has a fixed length, so the time to read a
+# text grows with its length only. GitHub's own name limits keep a source under 210 characters.
+SOURCE_LINK = re.compile(
+    r"\[[^\[\]\n]{0,300}\]\(([^)\s]{0,300})\)(?:\s*[—–-]\s*`([^`\n]{1,200})`)?"
+)
 UPSTREAM = re.compile(
     r"https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/"
     r"(?:commit/([0-9a-f]{7,40})|pull/([1-9][0-9]{0,6}))"
@@ -326,6 +331,13 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
             )
 
 
+@functools.lru_cache(maxsize=2000)
+def _read(kind: str, body: str, repo: str) -> list[dict]:
+    """The decisions of an issue or the sources of a pull request, worked out once for a text and
+    not on each page. The pages add to a decision, so they take copies."""
+    return decisions(body, repo) if kind == "issue" else sources(body, repo)
+
+
 def recommendations(db: DB, configured: bool = True) -> dict:
     """What the survey left: decisions still open, pull requests waiting, and what is done.
     With no survey configured, nothing: what an earlier survey left is no longer read."""
@@ -342,7 +354,7 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     }
     marked = []
     for i in waiting:
-        i["decisions"] = decisions(i["body"], i["repo"])
+        i["decisions"] = [dict(d) for d in _read("issue", i["body"], i["repo"])]
         for d in i["decisions"]:
             if d.get("duplicate"):
                 d["done"] = None
@@ -367,7 +379,7 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     for i in items:
         if i["kind"] == "pr":
             # None until a sweep has kept the pull request's body.
-            i["sources"] = sources(i.get("body") or "", i["repo"])
+            i["sources"] = _read("pr", i.get("body") or "", i["repo"])
     # An issue whose sections could not be told apart still counts as one decision.
     count = sum(
         len([d for d in i["decisions"] if not d["done"]]) if i["decisions"] else 1 for i in waiting
