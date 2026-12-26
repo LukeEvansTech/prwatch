@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS prs (
     PRIMARY KEY (repo, number)
 );
 CREATE INDEX IF NOT EXISTS prs_state ON prs (state);
+CREATE INDEX IF NOT EXISTS prs_open_order ON prs (created, repo, number) WHERE state = 'open';
 -- One row per pass of the loop: what it published. id is the loop's run id.
 CREATE TABLE IF NOT EXISTS passes (
     id TEXT PRIMARY KEY,

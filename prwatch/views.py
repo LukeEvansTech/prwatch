@@ -10,8 +10,9 @@ import re
 from fastapi import HTTPException
 from fieldkit import api, pages
 from fieldkit.db import DB, fingerprint
+from fieldkit.find import matches
 
-from .config import Settings
+from .config import BOTS, PREFIXES, Settings
 from .lines import pull_lines
 from .recs import (
     REPO,
@@ -55,6 +56,8 @@ ACTION_TONES = {
     "rolled-back": "bad",
     "closed": "warn",
 }
+WHO = [("hand-written", "Hand-written"), ("loop", "The loop's")]
+CHECKS = [("red", "Failing"), ("pending", "Running"), ("green", "Passing")]
 CHECK_WORDS = {
     "green": "Checks pass",
     "red": "Checks fail",
@@ -218,7 +221,7 @@ def replies_for(db: DB) -> dict:
 
 
 def button_json(b: dict | None) -> dict | None:
-    return b and {k: v for k, v in b.items() if k not in ("when", "revision", "entry_id")}
+    return b and {k: v for k, v in b.items() if k != "when"}
 
 
 def handed(repo: str, number: str, key: str, *shown: str | None) -> tuple[str, int, str]:
@@ -311,13 +314,46 @@ def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
     return report, row["time"]
 
 
+# With a LIMIT in the inner query, only the displayed page needs a last-action lookup.
+_OPEN = """
+SELECT p.*, (SELECT a.action || ': ' || a.why FROM actions a WHERE a.repo = p.repo
+    AND a.pr = p.number ORDER BY a.time DESC, a.idx DESC LIMIT 1) AS last_action
+FROM (SELECT * FROM prs WHERE {where} ORDER BY created, repo, number {page}) p
+ORDER BY p.created, p.repo, p.number
+"""
+
+
 def open_prs(db: DB) -> list:
     """Every open pull request, oldest first, with the loop's last action on it."""
-    return db.all(
-        "SELECT p.*, (SELECT a.action || ': ' || a.why FROM actions a WHERE a.repo = p.repo"
-        " AND a.pr = p.number ORDER BY a.time DESC, a.idx DESC LIMIT 1) AS last_action"
-        " FROM prs p WHERE p.state = 'open' ORDER BY p.created"
-    )
+    return db.all(_OPEN.format(where="state = 'open'", page=""))
+
+
+def pull_page(db: DB, page: int, q: str, owner: str, who: str, checks: str) -> tuple[list, int]:
+    """Filter before paging. A text search includes the last action, so it needs the full rows."""
+    conditions, args = ["state = 'open'"], []
+    if owner:
+        conditions.append("substr(repo, 1, instr(repo, '/') - 1) = ? COLLATE NOCASE")
+        args.append(owner)
+    if checks:
+        conditions.append("checks = ?")
+        args.append(checks)
+    if who:
+        # Same case-sensitive bot and branch tests as lines.whose, including forks.
+        conditions.append(
+            "CASE WHEN author IN (SELECT value FROM json_each(?)) OR (same_repo AND "
+            "EXISTS (SELECT 1 FROM json_each(?) WHERE instr(head_ref, value) = 1)) "
+            "THEN 'loop' ELSE 'hand-written' END = ?"
+        )
+        args.extend([json.dumps(BOTS), json.dumps(PREFIXES), who])
+    where = " AND ".join(conditions)
+    offset = (page - 1) * api.PER_PAGE
+    if q.strip():
+        all_rows = db.all(_OPEN.format(where=where, page=""), *args)
+        rows = [r for r in all_rows if matches(q, pull_words(r))]
+        return rows[offset : offset + api.PER_PAGE], len(rows)
+    total = db.one(f"SELECT COUNT(*) n FROM prs WHERE {where}", *args)["n"]  # nosec B608
+    shown = db.all(_OPEN.format(where=where, page="LIMIT ? OFFSET ?"), *args, api.PER_PAGE, offset)
+    return shown, total
 
 
 ACTED = "FROM actions a LEFT JOIN prs p ON p.repo = a.repo AND p.number = a.pr WHERE "

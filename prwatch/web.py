@@ -55,9 +55,11 @@ from .views import (
     ACTIONS,
     CHECK_TONES,
     CHECK_WORDS,
+    CHECKS,
     ITEMS,
     NO_NEWSLETTER,
     OUTCOME_TONES,
+    WHO,
     acted,
     acted_matching,
     action_word,
@@ -137,8 +139,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         BLOCKS=BLOCKS,
         DONE=DONE,
         PUT_BACK=PUT_BACK,
-        WHO=[("hand-written", "Hand-written"), ("loop", "The loop's")],
-        CHECKS=[("red", "Failing"), ("pending", "Running"), ("green", "Passing")],
+        WHO=WHO,
+        CHECKS=CHECKS,
     )
     pages.register(tpl.env, "prwatch", TABS, tz=s.common.timezone)
     # a global, so every page shows Sign out: the shared Runs and error pages too

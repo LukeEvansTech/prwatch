@@ -216,12 +216,12 @@ def test_the_phone_with_three_fields_works_as_before(made):
         ("acme/shop", 7, "plan", "", ""),
         ("acme/shop", 7, "pr", "", ""),
     ]
-    # What the lists send the phone is as it was too.
+    # Existing clients still have their fields alongside the additive tokens.
     for button in (
         client.get("/api/v1/needs").json()["needs_you"][0]["delegate"],
         client.get("/api/v1/pulls").json()["items"][0]["delegate"],
     ):
-        assert set(button) == {"repo", "pr", "key", "label", "delegated_text"}
+        assert {"repo", "pr", "key", "label", "delegated_text"} <= set(button)
 
 
 def test_the_phone_is_checked_on_what_it_sends(made):
@@ -289,3 +289,28 @@ def test_a_database_without_the_columns_gets_them_and_keeps_its_rows(made):
     [form] = forms(client, "/pr/acme/shop/7")  # pressed again, an old row takes what was shown
     assert client.post("/delegate", data=form).status_code == 303
     assert ("acme/shop", 7, "pr", HEAD, "") in stored(db)
+
+
+def test_the_phone_can_echo_exactly_what_the_person_saw(made):
+    client, db = made
+    report(db, plan())
+
+    def body(row):
+        return {
+            k: v
+            for k, v in row["delegate"].items()
+            if k in ("repo", "pr", "key", "revision", "entry_id")
+        }
+
+    pull = body(client.get("/api/v1/pulls").json()["items"][0])
+    need = body(client.get("/api/v1/needs").json()["needs_you"][0])
+    assert pull["revision"] == need["revision"] == HEAD
+    assert need["entry_id"] == views.entry_id(plan())
+    report(db, plan(why="A different reason"))
+    assert client.post("/api/v1/delegate", json=need).status_code == 409
+    move(db, MOVED)
+    assert client.post("/api/v1/delegate", json=pull).status_code == 409
+    assert not stored(db)
+    refreshed = body(client.get("/api/v1/pulls").json()["items"][0])
+    assert client.post("/api/v1/delegate", json=refreshed).status_code == 200
+    assert stored(db) == [("acme/shop", 7, "pr", MOVED, "")]

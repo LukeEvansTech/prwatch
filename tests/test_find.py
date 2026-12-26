@@ -189,3 +189,52 @@ def test_the_lists_searched_in_the_browser_carry_the_box(recs):
     ]
     survey(db, done)
     assert len(json.loads(client.get("/api/v1/recommendations").text)["processed"]) == 130
+
+
+@pytest.mark.parametrize("size", [100, 5000])
+def test_open_pulls_page_before_formatting_and_break_ties(made, size, monkeypatch):
+    from prwatch import phone, views
+
+    client, db = made
+    with db.tx() as connection:
+        connection.executemany(
+            "INSERT INTO prs (repo, number, title, author, url, created, updated, first_seen, last_seen)"
+            " VALUES ('example/shop', ?, 'test', 'a', '', '2026-01-02', '', '', '')",
+            [(n,) for n in range(size, 0, -1)],
+        )
+    shown, searched = [], []
+    real_lines = phone.pull_lines
+    monkeypatch.setattr(views, "pull_words", lambda row: searched.append(row) or "")
+    monkeypatch.setattr(phone, "pull_lines", lambda row: shown.append(row) or real_lines(row))
+    for n in (1, 5):
+        shown.clear()
+        result = client.get("/api/v1/pulls", params={"page": n}).json()
+        assert result["total"] == size
+        expected = list(range((n - 1) * 50 + 1, min(n * 50, size) + 1))
+        assert [r["number"] for r in result["items"]] == expected
+        assert len(shown) == len(expected) and not searched
+
+
+def test_exact_history_and_pull_filters_do_not_mix_repositories(made):
+    client, db = made
+    stamp = "2026-01-02T12:00:00Z"
+    for i, repo in enumerate(("example/one", "example/two", "elsewhere/one")):
+        pr(
+            db,
+            repo,
+            7,
+            "Garden",
+            "a",
+            stamp,
+            head_ref="prwatch/fix",
+            same_repo=i != 1,
+            checks="red",
+        )
+        act(db, i, stamp, repo, 7, "fixed", "repair")
+    act(db, 4, stamp, "example/one", 70, "fixed", "repair")
+    found = rows(client, "/api/v1/history", repo="EXAMPLE/one", pr=7, q="repair")
+    assert [(item["repo"], item["pr"]) for item in found] == [("example/one", 7)]
+    assert client.get("/api/v1/history?pr=7").status_code == 400
+    filters = {"owner": "EXAMPLE", "checks": "red", "q": "garden"}
+    for author, repo in (("loop", "example/one"), ("hand-written", "example/two")):
+        assert [r["repo"] for r in rows(client, "/api/v1/pulls", who=author, **filters)] == [repo]
