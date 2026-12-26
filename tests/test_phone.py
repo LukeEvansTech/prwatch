@@ -180,7 +180,7 @@ def seed(db):
     )
     # The first need and its pull request were handed to the loop; nothing else was.
     db.run(
-        "INSERT INTO delegations VALUES ('example/widgets', 12, 'pr', ?)",
+        "INSERT INTO delegations (repo, pr, key, time) VALUES ('example/widgets', 12, 'pr', ?)",
         ago(hours=2, minutes=30).isoformat(),
     )
     db.run(
@@ -276,7 +276,7 @@ def survey(db, items, delegate=None):
     db.put("recommendations", {"items": items, "read": "2026-01-02T12:00:00Z"})
     if delegate:
         db.run(
-            "INSERT INTO delegations VALUES (?, ?, ?, ?)",
+            "INSERT INTO delegations (repo, pr, key, time) VALUES (?, ?, ?, ?)",
             "example/garden",
             *delegate,
             ago(hours=2, minutes=30).isoformat(),
@@ -500,14 +500,14 @@ def test_a_refusal_is_the_recorded_one(recs):
     assert (got.status_code, got.json()) == (404, fixture("delegate_refused.json"))
 
 
-def test_what_the_loop_reads_is_unchanged(made):
+def test_what_the_loop_reads_keeps_its_four_fields_first(made):
     client, db = made
     seed(db)
     # The time seed() stored, not a second clock read that can land in the next second.
     when = db.one("SELECT * FROM delegations")[3]
-    assert client.get("/delegations").content == (
-        f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"}}]'.encode()
-    )
+    old = f'"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"'
+    new = '"revision":"","entry_id":""'
+    assert client.get("/delegations").text == f"[{{{old},{new}}}]"
 
 
 def test_a_delegated_recommendation_shows_the_loops_reply(recs):

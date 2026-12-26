@@ -209,7 +209,9 @@ def test_ambiguous_survey_withdraws_delegation_even_if_a_report_repeats_it(surve
         item["body"] = "One choice"
     sweep.read_recommendations(db, s)
     client = TestClient(create_app(s, db), follow_redirects=False)
-    form = {"repo": "acme/shop", "pr": 5, "key": key}
+    sections = web.recommendations(db)["waiting"][0]["decisions"]
+    revision = sections[1]["decision_id"] if sections else ""
+    form = {"repo": "acme/shop", "pr": 5, "key": key, "revision": revision}
     assert client.post("/delegate", data=form).status_code == 303
     assert len(client.get("/delegations").json()) == 1
     item.update(body=BODY.replace("## 1.", "## 2."), updated="")
@@ -264,8 +266,9 @@ def test_old_report_cannot_delegate_ambiguous_section_after_restart(survey, name
     form = {"repo": "acme/shop" if named else "", "pr": 5 if named else 0, "key": "rec-5-2"}
     need = {**form, "repo": "acme/shop", "title": "Already declined"}
     db.run("INSERT INTO passes VALUES ('r', '2026-01-03', ?)", json.dumps({"needs_you": [need]}))
-    db.run("INSERT INTO delegations VALUES (?, ?, ?, '2099-01-01')", *form.values())
-    db.run("INSERT INTO delegations VALUES ('acme/shop', 5, 'rec-2', '2099-01-01')")
+    insert = "INSERT INTO delegations (repo, pr, key, time) VALUES (?, ?, ?, '2099-01-01')"
+    db.run(insert, *form.values())
+    db.run(insert, "acme/shop", 5, "rec-2")
     db = open_db(s.common.db_path)
     client = TestClient(create_app(s, db), follow_redirects=False)
     assert client.get("/delegations").json() == []
@@ -334,7 +337,10 @@ def test_renamed_survey_keeps_withdrawal_and_removes_obsolete_delegation(survey,
     sweep.read_recommendations(db, s)
     section = web.recommendations(db)["waiting"][0]["decisions"][1]
     create_app(s, db).state.settle(item["repo"], 5, 2, section["decision_id"], undo=True)
-    db.run("INSERT INTO delegations VALUES ('acme/shop', 5, 'rec-2', '2099-01-01')")
+    db.run(
+        "INSERT INTO delegations (repo, pr, key, time)"
+        " VALUES ('acme/shop', 5, 'rec-2', '2099-01-01')"
+    )
     db.run(
         "INSERT INTO prs (repo, number, title, author, url, created, updated, state, first_seen, "
         "last_seen) VALUES ('acme/shop', 1, 'test', 'me', '', '', '', 'open', '', '')"
@@ -369,7 +375,10 @@ def test_whole_issue_report_keys_respect_repo_and_disabled_survey(survey, monkey
     sweep.read_recommendations(db, s)
     needs = [{"repo": "acme/shop", "pr": 5, "key": "rec-5"}, {"repo": "acme/other", "key": "rec-5"}]
     db.run("INSERT INTO passes VALUES ('r','2026-01-03',?)", json.dumps({"needs_you": needs}))
-    db.run("INSERT INTO delegations VALUES ('acme/shop',5,'rec-5','2099-01-01')")
+    db.run(
+        "INSERT INTO delegations (repo, pr, key, time)"
+        " VALUES ('acme/shop', 5, 'rec-5', '2099-01-01')"
+    )
     client = TestClient(create_app(s, db))
     first, other = client.get("/api/v1/needs").json()["needs_you"]
     assert not first["delegate"] and other["delegate"]["repo"] == "acme/other"

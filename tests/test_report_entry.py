@@ -104,5 +104,7 @@ def test_a_press_for_a_pull_request_that_is_not_listed_is_refused(made):
         ("acme/nowhere", 1, 404),
     ):
         form = {"repo": repo, "pr": number, "key": "pr"}
+        if number == 7:
+            form["entry_id"] = views.entry_id(need)
         assert client.post("/delegate", data=form).status_code == status, form
     assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 2

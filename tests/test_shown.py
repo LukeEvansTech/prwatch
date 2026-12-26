@@ -1,0 +1,291 @@
+"""A delegation records what the page showed when its button was pressed, and a press from a
+page that is out of date is refused."""
+
+import html
+import json
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+from prwatch import config, views
+from prwatch.db import open_db
+from prwatch.web import create_app
+
+HEAD, MOVED = "a1" * 20, "b2" * 20
+LINK = "https://github.com/acme/shop/pull/7"
+FOUR = ("time", "repo", "pr", "key")
+SURVEY = "## 1. Quiet the logs\n\nFirst words.\n\n## 2. Swap the app\n\nSecond words.\n"
+
+
+def plan(**kw):
+    """The report's entry about pull request 7."""
+    return {"key": "plan", "repo": "acme/shop", "pr": 7, "url": LINK, "title": "t", "why": "w"} | kw
+
+
+@pytest.fixture(name="made")
+def fixture_made(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRWATCH_DATA", str(tmp_path))
+    monkeypatch.setenv("PRWATCH_OWNERS", "acme")
+    monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
+    s = config.load()
+    db = open_db(s.common.db_path)
+    db.run(
+        "INSERT INTO prs (repo, number, title, author, url, created, updated, first_seen,"
+        " last_seen, head_sha) VALUES ('acme/shop', 7, 't', 'a', ?1, ?2, ?2, ?2, ?2, ?3)",
+        LINK,
+        "2026-01-01T00:00:00Z",
+        HEAD,
+    )
+    survey(db, SURVEY)
+    return TestClient(create_app(s, db), follow_redirects=False), db
+
+
+def survey(db, body):
+    issue = {"kind": "issue", "repo": "acme/shop", "number": 5, "title": "Survey", "body": body}
+    issue |= {"url": "https://github.com/acme/shop/issues/5", "state": "open", "closed": ""}
+    issue["created"] = "2026-01-01T00:00:00Z"
+    db.put("recommendations", {"items": [issue], "read": "2026-01-02 12:00:00"})
+
+
+def report(db, *needs):
+    """The report of the newest pass."""
+    n = db.one("SELECT COUNT(*) n FROM passes")["n"]
+    db.run(
+        "INSERT INTO passes (id, time, report) VALUES (?, ?, ?)",
+        f"pass-{n}",
+        f"2026-01-02T0{n}:00:00Z",
+        json.dumps({"needs_you": needs}),
+    )
+
+
+def move(db, head):
+    db.run("UPDATE prs SET head_sha = ? WHERE number = 7", head)
+
+
+def forms(client, path):
+    """What each Delegate button on a page sends."""
+    whole = r'(?s)<form method="post" action="/delegate".*?</form>'
+    field = r'<input type="hidden" name="(\w+)" value="([^"]*)">'
+    return [
+        {k: html.unescape(v) for k, v in re.findall(field, form)}
+        for form in re.findall(whole, client.get(path).text)
+    ]
+
+
+def stored(db):
+    rows = db.all("SELECT repo, pr, key, revision, entry_id FROM delegations ORDER BY time")
+    return [tuple(r) for r in rows]
+
+
+def test_a_press_is_stored_with_the_head_commit_the_page_showed(made):
+    client, db = made
+    [form] = forms(client, "/pr/acme/shop/7")
+    assert form == {
+        "repo": "acme/shop",
+        "pr": "7",
+        "key": "pr",
+        "revision": HEAD,
+        "back": "/pr/acme/shop/7",
+    }
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "pr", HEAD, "")]
+
+
+def test_a_press_after_the_head_moved_is_refused_and_a_reload_makes_it_good(made):
+    client, db = made
+    [form] = forms(client, "/pr/acme/shop/7")
+    move(db, MOVED)
+    got = client.post("/delegate", data=form)
+    assert got.status_code == 409 and views.STALE in got.text
+    assert not stored(db)
+    [form] = forms(client, "/pr/acme/shop/7")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "pr", MOVED, "")]
+
+
+def test_a_page_from_before_the_fields_is_refused_where_there_is_something_to_compare(made):
+    client, db = made
+    form = {"repo": "acme/shop", "pr": "7", "key": "pr"}
+    assert client.post("/delegate", data=form).status_code == 409
+    report(db, {"key": "shop-plan", "title": "t", "why": "w"})
+    alone = {"repo": "", "pr": "0", "key": "shop-plan"}
+    assert client.post("/delegate", data=alone).status_code == 409
+    assert not stored(db)
+    # No head commit on record: nothing to compare with, and none is stored.
+    move(db, "")
+    assert forms(client, "/pr/acme/shop/7") == [{**form, "back": "/pr/acme/shop/7"}]
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "pr", "", "")]
+
+
+def test_a_revision_sent_when_none_is_on_record_is_kept(made):
+    client, db = made
+    [form] = forms(client, "/pr/acme/shop/7")
+    move(db, "")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "pr", HEAD, "")]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"why": "Another reason"},
+        {"title": "Another title"},
+        {"url": LINK + "/checks"},
+        {"actions": [{"label": "Open", "url": LINK + "/files"}]},
+    ],
+)
+def test_a_needs_you_entry_that_changed_is_refused(made, change):
+    client, db = made
+    report(db, plan())
+    [form] = forms(client, "/")
+    assert (form["revision"], form["entry_id"]) == (HEAD, views.entry_id(plan()))
+    report(db, plan(**change))
+    assert client.post("/delegate", data=form).status_code == 409
+    assert not stored(db)
+    [form] = forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "plan", HEAD, form["entry_id"])]
+
+
+def test_a_needs_you_entry_is_refused_after_its_head_moved_or_once_it_is_gone(made):
+    client, db = made
+    linked = plan(key="", repo="", pr=None)  # its link alone names the pull request
+    report(db, plan(), linked)
+    pages = forms(client, "/")
+    assert [f["key"] for f in pages] == ["plan", "pr"]
+    move(db, MOVED)
+    assert [client.post("/delegate", data=f).status_code for f in pages] == [409, 409]
+    move(db, HEAD)
+    report(db)
+    # The pull request is still open, but the entry the button stood under is not there.
+    assert [client.post("/delegate", data=f).status_code for f in pages] == [409, 409]
+    assert not stored(db)
+
+
+def test_the_same_entry_in_a_later_report_is_still_the_one_shown(made):
+    client, db = made
+    links = [{"label": "a", "url": LINK + "/files"}, {"label": "b", "url": LINK + "/checks"}]
+    report(db, plan(why="One reason", actions=links))
+    [form] = forms(client, "/")
+    report(db, plan(why=" One \n reason ", actions=links[::-1]))
+    assert client.post("/delegate", data=form).status_code == 303
+
+
+def test_a_section_that_changed_is_refused(made):
+    client, db = made
+    page = "/recommendations/acme/shop/5/2"
+    [form] = forms(client, page)
+    assert form["key"] == "rec-2" and "entry_id" not in form
+    survey(db, SURVEY.replace("Second words", "Other words"))
+    assert client.post("/delegate", data=form).status_code == 409
+    assert not stored(db)
+    [now] = forms(client, page)
+    assert now["revision"] != form["revision"]
+    assert client.post("/delegate", data=now).status_code == 303
+    assert stored(db) == [("acme/shop", 5, "rec-2", now["revision"], "")]
+
+
+def test_a_needs_you_entry_about_a_section_sends_that_sections_revision(made):
+    client, db = made
+    report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "t", "why": "Not built"})
+    [form] = forms(client, "/")
+    [own] = forms(client, "/recommendations/acme/shop/5/2")
+    assert form["key"] == "rec-2" and form["revision"] == own["revision"] != ""
+    survey(db, SURVEY.replace("Second words", "Other words"))
+    assert client.post("/delegate", data=form).status_code == 409
+
+
+def test_an_issue_with_no_sections_has_no_revision_and_is_still_handed_over(made):
+    client, db = made
+    survey(db, "Just words.")
+    [form] = forms(client, "/recommendations/acme/shop/5/0")
+    assert form["key"] == "rec" and "revision" not in form
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 5, "rec", "", "")]
+
+
+def test_the_phone_with_three_fields_works_as_before(made):
+    client, db = made
+    report(db, plan())
+    for key in ("pr", "plan"):
+        body = {"repo": "acme/shop", "pr": 7, "key": key}
+        got = client.post("/api/v1/delegate", json=body)
+        assert (got.status_code, got.json()["message"]) == (200, views.DELEGATED)
+    assert sorted(stored(db)) == [
+        ("acme/shop", 7, "plan", "", ""),
+        ("acme/shop", 7, "pr", "", ""),
+    ]
+    # What the lists send the phone is as it was too.
+    for button in (
+        client.get("/api/v1/needs").json()["needs_you"][0]["delegate"],
+        client.get("/api/v1/pulls").json()["items"][0]["delegate"],
+    ):
+        assert set(button) == {"repo", "pr", "key", "label", "delegated_text"}
+
+
+def test_the_phone_is_checked_on_what_it_sends(made):
+    client, db = made
+    report(db, plan())
+    body = {"repo": "acme/shop", "pr": 7, "key": "plan"}
+    shown = {"revision": HEAD, "entry_id": views.entry_id(plan())}
+    for stale in ({"revision": MOVED}, {"entry_id": MOVED}, {**shown, "revision": MOVED}):
+        got = client.post("/api/v1/delegate", json={**body, **stale})
+        assert (got.status_code, got.json()) == (409, {"error": views.STALE}), stale
+    for wrong, error in (
+        ({"revision": None}, views.BODY),
+        ({"entry_id": 7}, views.BODY),
+        ({"revision": "main"}, views.NOT_HANDED),
+        ({"revision": "a" * 65}, views.NOT_HANDED),
+    ):
+        got = client.post("/api/v1/delegate", json={**body, **wrong})
+        assert (got.status_code, got.json()) == (400, {"error": error}), wrong
+    assert not stored(db)
+    for part in ({"revision": HEAD}, {"entry_id": shown["entry_id"]}, shown):
+        assert client.post("/api/v1/delegate", json={**body, **part}).status_code == 200, part
+    assert stored(db) == [("acme/shop", 7, "plan", *shown.values())]
+
+
+def test_a_field_of_another_shape_is_refused_on_the_page(made):
+    client, db = made
+    form = {"repo": "acme/shop", "pr": "7", "key": "pr", "revision": "main"}
+    assert client.post("/delegate", data=form).status_code == 400
+    assert not stored(db)
+
+
+def test_the_loop_reads_the_four_fields_as_before_and_the_two_new_ones(made):
+    client, db = made
+    report(db, plan())
+    [form] = forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 303
+    [got] = client.get("/delegations").json()
+    assert tuple(got) == (*FOUR, "revision", "entry_id")
+    assert [got[k] for k in FOUR[1:]] == ["acme/shop", 7, "plan"] and got["time"]
+    assert (got["revision"], got["entry_id"]) == (HEAD, views.entry_id(plan()))
+
+
+def test_a_database_without_the_columns_gets_them_and_keeps_its_rows(made):
+    _, db = made
+    with db.tx() as c:
+        c.execute("DROP TABLE delegations")
+        c.execute(
+            "CREATE TABLE delegations (repo TEXT NOT NULL COLLATE NOCASE, pr INTEGER NOT NULL,"
+            " key TEXT NOT NULL, time TEXT NOT NULL, PRIMARY KEY (repo, pr, key))"
+        )
+        c.execute("INSERT INTO delegations VALUES ('acme/shop', 7, 'pr', '2099-01-01')")
+        c.execute("INSERT INTO delegations VALUES ('', 0, 'shop-plan', '2099-01-02')")
+    for _ in range(2):  # the second start finds the columns there
+        db = open_db(db.path)
+        assert stored(db) == [("acme/shop", 7, "pr", "", ""), ("", 0, "shop-plan", "", "")]
+    client = TestClient(create_app(config.load(), db), follow_redirects=False)
+    assert client.get("/delegations").json()[0] == {
+        "time": "2099-01-01",
+        "repo": "acme/shop",
+        "pr": 7,
+        "key": "pr",
+        "revision": "",
+        "entry_id": "",
+    }
+    [form] = forms(client, "/pr/acme/shop/7")  # pressed again, an old row takes what was shown
+    assert client.post("/delegate", data=form).status_code == 303
+    assert ("acme/shop", 7, "pr", HEAD, "") in stored(db)

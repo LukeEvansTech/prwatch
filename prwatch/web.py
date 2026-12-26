@@ -66,6 +66,7 @@ from .views import (
     hand_over,
     handed,
     latest_report,
+    need_target,
     newsletter_days,
     open_prs,
     pass_item,
@@ -73,7 +74,6 @@ from .views import (
     pull_words,
     replies_for,
     source_item,
-    target,
 )
 
 HERE = Path(__file__).parent
@@ -113,7 +113,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         whose=whose,
         pull_words=pull_words,
         action_word=action_word,
-        target=target,
+        need_target=lambda item: need_target(db, item, bool(s.recommend)),
         pr_target=pr_target,
         rec_target=rec_target,
         button=button,
@@ -367,8 +367,12 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     async def delegate(request: Request):
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
         back = form.get("back", "/")
-        repo, number, key = handed(form.get("repo", ""), form.get("pr", "0"), form.get("key", ""))
-        hand_over(db, s, repo, number, key, phone=False)
+        # An empty field is not in the form: the page had nothing to show there.
+        revision, entry = form.get("revision", ""), form.get("entry_id", "")
+        repo, number, key = handed(
+            form.get("repo", ""), form.get("pr", "0"), form.get("key", ""), revision, entry
+        )
+        hand_over(db, s, repo, number, key, phone=False, revision=revision, entry=entry)
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
@@ -409,11 +413,11 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     @app.get("/delegations")
     def delegated_items():
         """What the loop reads at the start of a pass. Served without the sign-in, so it holds
-        only what a delegation is: a repository, a number, a key and when."""
-        return [
-            {"time": r["time"], "repo": r["repo"], "pr": r["pr"], "key": r["key"]}
-            for r in delegations()
-        ]
+        only what a delegation is: a repository, a number, a key, when, and what was shown at
+        the press (a commit or a decision_id, and the entry's fingerprint; empty: not known).
+        """
+        fields = ("time", "repo", "pr", "key", "revision", "entry_id")
+        return [{k: r[k] for k in fields} for r in delegations()]
 
     metrics.mount(
         app,

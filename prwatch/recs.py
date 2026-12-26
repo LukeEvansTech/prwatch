@@ -207,11 +207,12 @@ def action_replies(db: DB) -> dict:
 
 
 def rec_target(i: dict, d: dict | None = None) -> dict | None:
-    """What the Delegate button sends for a survey's decision: section n of the issue, or the
-    whole issue ("rec") when it has no numbered sections."""
+    """What the Delegate button sends for a survey's decision: section n of the issue, with its
+    decision_id as the revision, or the whole issue ("rec") when it has no numbered sections."""
     if d and (d.get("duplicate") or (not d["n"] and "decision_id" in d)):
         return None
-    return {"repo": i["repo"], "pr": i["number"], "key": f"rec-{d['n']}" if d and d["n"] else "rec"}
+    key, revision = (f"rec-{d['n']}", d["decision_id"]) if d and d["n"] else ("rec", "")
+    return {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
 
 
 def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[str, int, str]]:
