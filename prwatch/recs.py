@@ -12,6 +12,7 @@ from fieldkit import pages
 from fieldkit.db import DB, fingerprint
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+MAX_NUMBER = 9_999_999
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
 DECISIONS_TITLE = "Needs your decision"
@@ -27,6 +28,11 @@ NOT_A_DECISION = "That is not a decision listed now."
 DONE_BODY = "Send repo, pr, n and decision_id."
 CHANGED = "This decision has changed. Reload it before marking it done or putting it back."
 REVIEW = "An earlier Done mark could not be verified. Review this decision."
+
+
+def is_number(value: object) -> bool:
+    """A pull request or issue number as a record carries it: a whole number, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_NUMBER
 
 
 def _plain(text: str) -> str:

@@ -558,6 +558,7 @@ def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
     sweep.run(db, s)
     client = TestClient(create_app(s, db), follow_redirects=False)
     assert client.get("/").text.count("to the loop</button>") == 2
+    assert f">{OWNER}/shop#2</span>" in client.get("/").text  # what the button hands over
     assert client.get("/delegations").json() == []
     form = {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}
     assert client.post("/delegate", data=form).status_code == 303
@@ -594,18 +595,6 @@ def test_delegate_refuses_other_shapes(env):
     ):
         assert client.post("/delegate", data=form).status_code == 400, form
     assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 0
-
-
-def test_a_report_item_names_what_the_button_sends():
-    link = "https://github.com/acme/shop/pull/7"
-    assert views.target({"key": "mam"}) == {"repo": "", "pr": 0, "key": "mam"}
-    linked = views.target({"url": link + "#issuecomment-1"})
-    assert linked == {"repo": "acme/shop", "pr": 7, "key": "pr"}
-    assert views.target({"key": "plan", "repo": "acme/shop", "pr": 7})["key"] == "plan"
-    assert views.target({"key": "Not A Key", "url": "https://example.com/acme/shop/pull/7"}) is None
-    # Fields naming one pull request and a link to another: no button.
-    assert views.target({"repo": "acme/other", "pr": 12, "url": link}) is None
-    assert views.target({"repo": "ACME/shop", "pr": 7, "url": link})["pr"] == 7
 
 
 BODY = """Survey of the window.

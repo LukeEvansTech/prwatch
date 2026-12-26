@@ -23,8 +23,8 @@
 {# the reply a delegated item shows, for a search #}
 {% macro reply_words(b) %}{% if b and b["when"] and b["reply"] %} {{ b["reply_text"] }}{% endif %}{% endmacro %}
 
-{# The Delegate button for one item, and when it was last pressed. b is the item's button,
-   from the button filter (none where there is no button). #}
+{# The Delegate button for one item, what it hands over, and when it was last pressed. b is
+   the item's button, from the button filter (none where there is no button). #}
 {% macro delegate(b, back) %}
 {% if b %}
 <form method="post" action="/delegate" class="row">
@@ -32,6 +32,7 @@
   <input type="hidden" name="pr" value="{{ b['pr'] }}">
   <input type="hidden" name="key" value="{{ b['key'] }}">
   <input type="hidden" name="back" value="{{ back }}">
+  {% if b["repo"] %}<span class="muted">{{ b["repo"] }}#{{ b["pr"] }}</span>{% endif %}
   {% if b["when"] %}
   {{ fkp.badge(b["delegated_text"], "ok", b["when"] | local) }} {% if b["reply"] %}<span class="muted">{{ b["reply_text"] }}</span>{% else %}<span class="muted">The loop takes it on its next pass.</span>{% endif %}
   {{ fkp.button(b["label"]) }}

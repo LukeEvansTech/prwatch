@@ -18,6 +18,7 @@ from .recs import (
     action_replies,
     blocked_report_targets,
     delegated_text,
+    is_number,
     loop_replies,
     rec_target,
     recommendations,
@@ -71,8 +72,10 @@ def action_word(action: str) -> str:
 
 # The only shapes a delegation can take.
 KEY = re.compile(r"[a-z0-9-]{1,80}")
-PULL = re.compile(
-    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})(?:[/#?].*)?"
+# A link to a pull request or an issue, or to a page under it such as its checks.
+LINK = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d{1,7})"
+    r"(?:/[A-Za-z0-9/_-]*)?(?:[#?].*)?"
 )
 # The mail goes out before the pass is published, and the page waits for the sweep after that.
 NO_NEWSLETTER = "Newsletter not found. If its mail has just arrived, try again in 15 minutes."
@@ -118,25 +121,30 @@ def source_item(row) -> tuple[str, str]:
 
 def target(item: dict) -> dict | None:
     """What the Delegate button sends for one item of a report: the need's key, and the pull
-    request when the item is about one. None when the item names neither, or names one pull
-    request in its fields and links to another: the report is the loop's, and a button must
-    not hand over something the row does not show."""
+    request when the item is about one. None when the item names neither, or when its fields
+    name one and its link does not lead there: the report is the loop's, and a button must not
+    hand over something the row does not show. Only a recommendation's key, which holds the
+    issue's number itself, needs no link; one that is there still has to lead to that issue."""
     if item.get("_blocked"):
         return None
     key = str(item.get("key") or "")
     repo, pr = str(item.get("repo") or ""), item.get("pr")
-    named = bool(REPO.fullmatch(repo)) and isinstance(pr, int) and 0 < pr < 10**7
-    link = PULL.fullmatch(str(item.get("url") or ""))
-    if named and link and (link[1].lower(), int(link[2])) != (repo.lower(), pr):
-        return None
+    named = bool(REPO.fullmatch(repo)) and is_number(pr)
+    url = github_url(item.get("url"))
+    link = LINK.fullmatch(url)
+    pull = link if link and link[2] == "pull" else None
     report = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", key)
-    if report and REPO.fullmatch(repo) and not link and int(report[1]) > 0:
+    needs_link = True
+    if report and REPO.fullmatch(repo) and not pull and int(report[1]) > 0:
         if not named or pr == int(report[1]):
             # Unlike generic needs, the report key names the issue even without a pr field.
-            pr, named = int(report[1]), True
+            pr, named, needs_link = int(report[1]), True, False
             key = f"rec-{int(report[2])}" if report[2] else "rec"
+    if named and (url or needs_link):
+        if not link or (link[1].lower(), int(link[3])) != (repo.lower(), pr):
+            return None
     if not named:
-        repo, pr = (link[1], int(link[2])) if link else ("", 0)
+        repo, pr = (pull[1], int(pull[3])) if pull else ("", 0)
     if not KEY.fullmatch(key):
         key = "pr" if repo else ""
     return {"repo": repo, "pr": pr, "key": key} if key else None
@@ -204,13 +212,13 @@ def delegable(db: DB, s: Settings, renames: dict) -> set:
 
 
 def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: bool) -> str:
-    """Check the survey and record a delegation without a sweep changing it in between."""
+    """Check the lists and record a delegation without a sweep changing them in between."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     with db.tx() as c:
         c.execute("BEGIN IMMEDIATE")
         renames = db.get("renames", {})
         repo = renames.get(repo.lower(), repo)
-        if phone or re.fullmatch(r"rec(?:-\d{1,7})?(?:-\d{1,3})?", key):
+        if phone or re.fullmatch(r"pr|rec(?:-\d{1,7})?(?:-\d{1,3})?", key):
             if (repo.lower(), number, key) not in delegable(db, s, renames):
                 if phone:
                     raise api.Problem(404, NOT_LISTED)
