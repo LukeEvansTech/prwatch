@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 
 from fieldkit import net
 from fieldkit.config import Common, env_str
@@ -27,6 +28,8 @@ class Settings:
     lessons_path: str = ""
     recommend: str = ""  # a survey's issue label and branch prefix; empty: nothing to show
     allowed_hosts: str = ""  # comma separated; with the public URL's host, the only names served
+    # The address `serve` listens on. The Dockerfile sets it, so the container is reachable.
+    bind_address: str = "127.0.0.1"
     # Opening pull requests for pushed branches (opener.py): off unless all three are set.
     open_token: str = field(default="", repr=False)  # the one write token; never used to read
     open_repos: tuple[str, ...] = ()  # owner/repo
@@ -47,6 +50,17 @@ def _token(owner: str) -> str:
 
 def _list(name: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in env_str(name).split(",") if x.strip())
+
+
+def _bind_address() -> str:
+    """`PRWATCH_BIND`, by default this machine only. A value that is not an IP address
+    stops the app at start-up."""
+    raw = env_str("PRWATCH_BIND", "127.0.0.1")
+    try:
+        ip_address(raw)
+    except ValueError:
+        raise ValueError(f"PRWATCH_BIND is not an IP address: {raw}") from None
+    return raw
 
 
 def load() -> Settings:
@@ -77,6 +91,7 @@ def load() -> Settings:
         lessons_path=env_str("PRWATCH_LESSONS_PATH", "loops/prwatch/LESSONS.md"),
         recommend=env_str("PRWATCH_RECOMMEND"),
         allowed_hosts=env_str("PRWATCH_ALLOWED_HOSTS"),
+        bind_address=_bind_address(),
         open_token=os.environ.get("PRWATCH_OPEN_TOKEN", "").strip(),
         open_repos=repos,
         open_prefixes=_list("PRWATCH_OPEN_PREFIXES"),

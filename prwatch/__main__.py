@@ -1,6 +1,6 @@
 """prwatch command line.
 
-python -m prwatch serve                 # web UI on :8080 plus the scheduled sweeps
+python -m prwatch serve                 # web UI on 127.0.0.1:8080 plus the scheduled sweeps
 python -m prwatch sweep                # one sweep now
 """
 
@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
 
         app = create_app(s, db, start_scheduler=True)
         port = int(os.environ.get("PORT", "8080"))
-        uvicorn.run(app, host="0.0.0.0", port=port, log_config=None)  # nosec B104
+        uvicorn.run(app, host=s.bind_address, port=port, log_config=None)
         return 0
     run_id = sweep.run(db, s, trigger="cli")
     row = db.one("SELECT status FROM runs WHERE id = ?", run_id)
