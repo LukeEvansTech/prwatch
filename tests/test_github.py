@@ -114,9 +114,9 @@ def kept(monkeypatch, kind, body):
     }
     lists = {k: paged("items", [hit] if k == f"is:{kind}" else []) for k in ("is:issue", "is:pr")}
     monkeypatch.setattr(github, "_get", lambda path, token, **p: lists[p["q"].split()[0]](p))
-    (item,) = github.marked("acme", "survey", "x")
-    assert item["kind"] == kind
-    return item["body"]
+    got = github.marked("acme", "survey", "x")
+    assert [i["kind"] for i in got] == [kind]
+    return got[0]["body"]
 
 
 def test_a_long_pull_request_text_is_kept_up_to_a_whole_line(monkeypatch):
