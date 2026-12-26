@@ -448,17 +448,18 @@ def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
     state["passes"] = [record(actions=[act])]
     sweep.run(db, s)
     with db.tx() as c:
-        c.execute("INSERT INTO delegations VALUES (?, 1, 'pr', '2026-01-02')", (f"{OWNER}/shop",))
+        insert = "INSERT INTO delegations (repo, pr, key, time) VALUES (?, ?, 'pr', ?)"
+        c.execute(insert, (f"{OWNER}/shop", 1, "2026-01-02"))
         # The same delegation made later under the new name: the newer one is kept.
-        c.execute("INSERT INTO delegations VALUES (?, 1, 'pr', '2026-01-09')", (f"{OWNER}/store",))
-        c.execute("INSERT INTO delegations VALUES (?, 2, 'pr', '2026-01-02')", (f"{OWNER}/shop",))
+        c.execute(insert, (f"{OWNER}/store", 1, "2026-01-09"))
+        c.execute(insert, (f"{OWNER}/shop", 2, "2026-01-02"))
     state["passes"], state["renamed"] = [], f"{OWNER}/store"
     state["open"] = [{**found(1), "repo": f"{OWNER}/store"}]
     sweep.run(db, s)
     # A report stored before the rename still names the old repository: its button is the
     # same delegation, shown as made and never recorded twice.
     client = TestClient(create_app(s, db), follow_redirects=False)
-    old_name = {"repo": f"{OWNER}/shop", "pr": "2", "key": "pr"}
+    old_name = {"repo": f"{OWNER}/shop", "pr": "2", "key": "pr", "revision": "abc"}
     assert client.post("/delegate", data=old_name).status_code == 303
     assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 2
     assert (f"{OWNER}/shop", 2, "pr") in web.create_app(s, db).state.delegated()
@@ -561,8 +562,10 @@ def test_delegate_is_recorded_shown_and_listed_for_the_loop(env):
     assert f">{OWNER}/shop#2</span>" in client.get("/").text  # what the button hands over
     assert client.get("/delegations").json() == []
     form = {"repo": "", "pr": "0", "key": "shop-plan", "back": "/"}
+    form["entry_id"] = views.entry_id(need)
     assert client.post("/delegate", data=form).status_code == 303
     pull = {"repo": f"{OWNER}/shop", "pr": "2", "key": "pr", "back": "//evil.example"}
+    pull |= {"revision": "abc", "entry_id": views.entry_id(loose)}
     assert client.post("/delegate", data=pull).headers["location"] == "/"
     listed = client.get("/delegations").json()
     assert [(d["repo"], d["pr"], d["key"]) for d in listed] == [
@@ -685,6 +688,7 @@ def test_recommendations_show_decisions_open_pull_requests_and_what_is_done(env,
     client = TestClient(create_app(s, db))
     assert 'name="key" value="rec-2"' in page and "Delegated" not in page
     form = {"repo": f"{OWNER}/shop", "pr": "5", "key": "rec-2", "back": "/recommendations"}
+    form["revision"] = got["waiting"][0]["decisions"][1]["decision_id"]
     sent = client.post("/delegate", data=form, follow_redirects=False)
     assert sent.headers["location"] == "/recommendations"
     assert [(d["pr"], d["key"]) for d in client.get("/delegations").json()] == [(5, "rec-2")]

@@ -24,13 +24,15 @@
 {% macro reply_words(b) %}{% if b and b["when"] and b["reply"] %} {{ b["reply_text"] }}{% endif %}{% endmacro %}
 
 {# The Delegate button for one item, what it hands over, and when it was last pressed. b is
-   the item's button, from the button filter (none where there is no button). #}
+   the item's button, from the button filter (none where there is no button). It sends back what
+   the page shows, so a press after a change is refused. #}
 {% macro delegate(b, back) %}
 {% if b %}
 <form method="post" action="/delegate" class="row">
   <input type="hidden" name="repo" value="{{ b['repo'] }}">
   <input type="hidden" name="pr" value="{{ b['pr'] }}">
   <input type="hidden" name="key" value="{{ b['key'] }}">
+  {% for name in ("revision", "entry_id") if b.get(name) %}<input type="hidden" name="{{ name }}" value="{{ b[name] }}">{% endfor %}
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["repo"] %}<span class="muted">{{ b["repo"] }}#{{ b["pr"] }}</span>{% endif %}
   {% if b["when"] %}
@@ -53,7 +55,7 @@
       <b>{% if n.get("url") | github_url %}<a href="{{ n['url'] | github_url }}">{{ n.get("title") }}</a>{% else %}{{ n.get("title") }}{% endif %}</b>
       <p>{{ n.get("why") }}</p>
       {{ buttons(n) }}
-      {% if delegated is not none %}{{ delegate(n | target | button(delegated), "/") }}{% endif %}
+      {% if delegated is not none %}{{ delegate(n | need_target | button(delegated), "/") }}{% endif %}
     </div>
   </div>
   {% else %}

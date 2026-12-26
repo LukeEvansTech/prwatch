@@ -60,6 +60,7 @@ CREATE INDEX IF NOT EXISTS actions_pr ON actions (repo, pr);
 CREATE INDEX IF NOT EXISTS actions_package ON actions (package);
 -- Items handed to the loop with the Delegate button. key is the need's key, "pr", or for a
 -- survey's issue "rec-<section>" ("rec" for the whole issue), pr then being the issue.
+-- What the page showed at the press is in revision and entry_id, added in migrate().
 CREATE TABLE IF NOT EXISTS delegations (
     repo TEXT NOT NULL COLLATE NOCASE,
     pr INTEGER NOT NULL,
@@ -112,6 +113,10 @@ def migrate(c: sqlite3.Connection) -> None:
     if add_column(c, "settled", "pending_time", "TEXT"):
         c.execute("UPDATE settled SET pending_time = time WHERE decision_id IS NULL")
     add_column(c, "settled", "verified_loop_time", "TEXT")
+    # What a press was shown: a pull request's head commit or a survey section's decision_id,
+    # and the fingerprint of the report's entry. Empty: nothing was, or a press before this.
+    add_column(c, "delegations", "revision", "TEXT NOT NULL DEFAULT ''")
+    add_column(c, "delegations", "entry_id", "TEXT NOT NULL DEFAULT ''")
 
 
 def open_db(path: Path) -> DB:

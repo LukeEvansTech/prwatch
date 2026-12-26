@@ -9,7 +9,7 @@ import re
 
 from fastapi import HTTPException
 from fieldkit import api, pages
-from fieldkit.db import DB
+from fieldkit.db import DB, fingerprint
 
 from .config import Settings
 from .lines import pull_lines
@@ -72,6 +72,8 @@ def action_word(action: str) -> str:
 
 # The only shapes a delegation can take.
 KEY = re.compile(r"[a-z0-9-]{1,80}")
+# What a press says it was shown: a commit, a decision_id or an entry_id.
+SHOWN = re.compile(r"[0-9a-f]{1,64}")
 # A link to a pull request or an issue, or to a page under it such as its checks.
 LINK = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d{1,7})"
@@ -85,7 +87,8 @@ DELEGATE_AGAIN = "Delegate again"
 DELEGATED = "Delegated to the loop."
 NOT_HANDED = "That is not something the loop can be handed."
 NOT_LISTED = "That is not listed for the loop to take."
-BODY = "Send an object with repo, pr and key, and nothing else."
+STALE = "This has changed since it was shown. Reload it before delegating it."
+BODY = "Send an object with repo, pr and key, and nothing else but revision and entry_id."
 
 
 def github_url(value: object) -> str:
@@ -150,11 +153,45 @@ def target(item: dict) -> dict | None:
     return {"repo": repo, "pr": pr, "key": key} if key else None
 
 
+def entry_id(item: dict) -> str:
+    """The fingerprint of a report's entry as shown: its title, its reason and the addresses of
+    its links. Runs of spaces and the order of the links do not count."""
+    links = [item.get("url")] + [b.get("url") for b in item.get("actions") or []]
+    words = [" ".join(str(item.get(k) or "").split()) for k in ("title", "why")]
+    return fingerprint(json.dumps([*words, sorted({github_url(u) for u in links} - {""})]))
+
+
+def need_target(db: DB, item: dict, configured: bool) -> dict | None:
+    """``target`` with what the page shows of the entry: the stored revision of what it is about
+    (a pull request's head commit, a survey section's decision_id, or "") and its entry_id."""
+    t = target(item)
+    return t and {**t, "revision": _revision(db, t, configured), "entry_id": entry_id(item)}
+
+
+def _revision(db: DB, t: dict, configured: bool) -> str:
+    if not t["repo"]:
+        return ""
+    renames = db.get("renames", {})
+
+    def address(of: dict) -> tuple[str, int, str]:
+        return renames.get(of["repo"].lower(), of["repo"]).lower(), of["pr"], of["key"]
+
+    repo, number, _ = address(t)
+    if row := db.one("SELECT head_sha FROM prs WHERE repo = ? AND number = ?", repo, number):
+        return row["head_sha"]
+    for i in recommendations(db, configured)["waiting"]:
+        for d in i["decisions"]:
+            if (section := rec_target(i, d)) and address(section) == address(t):
+                return section["revision"]
+    return ""
+
+
 def pr_target(row) -> dict | None:
-    """What the Delegate button sends for a pull request: an open one only."""
+    """What the Delegate button sends for a pull request, with its head commit as the revision:
+    an open one only."""
     if not row or row["state"] != "open":
         return None
-    return {"repo": row["repo"], "pr": row["number"], "key": "pr"}
+    return {"repo": row["repo"], "pr": row["number"], "key": "pr", "revision": row["head_sha"]}
 
 
 def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict | None:
@@ -181,50 +218,78 @@ def replies_for(db: DB) -> dict:
 
 
 def button_json(b: dict | None) -> dict | None:
-    return b and {k: v for k, v in b.items() if k != "when"}
+    return b and {k: v for k, v in b.items() if k not in ("when", "revision", "entry_id")}
 
 
-def handed(repo: str, number: str, key: str) -> tuple[str, int, str]:
+def handed(repo: str, number: str, key: str, *shown: str | None) -> tuple[str, int, str]:
     """A delegation's parts, refused (400) unless they have a shape a delegation can take: a
-    need's key alone, or a key with a repository and a pull request or issue number."""
+    need's key alone, or a key with a repository and a pull request or issue number. ``shown``
+    is what the press says it was shown, each empty or a commit or fingerprint."""
     if (
         not KEY.fullmatch(key)
         or (repo and not REPO.fullmatch(repo))
         or not re.fullmatch(r"\d{1,7}", number)
         or bool(repo) != (int(number) > 0)
+        or any(v and not SHOWN.fullmatch(v) for v in shown)
     ):
         raise HTTPException(400, NOT_HANDED)
     return repo, int(number), key
 
 
-def delegable(db: DB, s: Settings, renames: dict) -> set:
-    """A report cannot reinstate a delegation the current survey has withdrawn."""
+def delegable(db: DB, s: Settings, renames: dict) -> dict[tuple[str, int, str], list]:
+    """Every item listed now, with the (revision, entry_id) each of its buttons sends.
+    A report cannot reinstate a delegation the current survey has withdrawn."""
 
     def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
         return renames.get(repo.lower(), repo).lower(), number, key
 
     report, _ = latest_report(db, bool(s.recommend))
-    found = [target(n) for n in report.get("needs_you") or []]
+    found = [need_target(db, n, bool(s.recommend)) for n in report.get("needs_you") or []]
     found += [pr_target(r) for r in open_prs(db)]
     for i in recommendations(db, bool(s.recommend))["waiting"]:
         found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
-    return {address(t["repo"], t["pr"], t["key"]) for t in found if t}
+    listed: dict[tuple[str, int, str], list] = {}
+    for t in found:
+        if t:
+            sends = (t["revision"], t.get("entry_id", ""))
+            listed.setdefault(address(t["repo"], t["pr"], t["key"]), []).append(sends)
+    return listed
 
 
-def hand_over(db: DB, s: Settings, repo: str, number: int, key: str, *, phone: bool) -> str:
-    """Check the lists and record a delegation without a sweep changing them in between."""
+def hand_over(
+    db: DB,
+    s: Settings,
+    repo: str,
+    number: int,
+    key: str,
+    *,
+    phone: bool,
+    revision: str | None = None,
+    entry: str | None = None,
+) -> str:
+    """Check the lists and record a delegation without a sweep changing them in between.
+    ``revision`` and ``entry`` are what the press was shown, None when it does not say: they
+    have to be what one of the item's buttons sends now. With no revision stored there is none
+    to compare, so the press is taken and keeps the one it sent."""
+    refused = api.Problem if phone else HTTPException
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     with db.tx() as c:
         c.execute("BEGIN IMMEDIATE")
         renames = db.get("renames", {})
         repo = renames.get(repo.lower(), repo)
-        if phone or re.fullmatch(r"pr|rec(?:-\d{1,7})?(?:-\d{1,3})?", key):
-            if (repo.lower(), number, key) not in delegable(db, s, renames):
-                if phone:
-                    raise api.Problem(404, NOT_LISTED)
-                raise HTTPException(404, NOT_LISTED)
+        sends = delegable(db, s, renames).get((repo.lower(), number, key))
+        if not sends and (phone or re.fullmatch(r"pr|rec(?:-\d{1,7})?(?:-\d{1,3})?", key)):
+            raise refused(404, NOT_LISTED)
+        if not any(
+            (revision is None or not stored or revision == stored)
+            and (entry is None or entry == shown)
+            for stored, shown in sends or [("", "")]
+        ):
+            raise refused(409, STALE)
         c.execute(
-            "INSERT OR REPLACE INTO delegations VALUES (?, ?, ?, ?)", (repo, number, key, now)
+            "INSERT OR REPLACE INTO delegations (repo, pr, key, time, revision, entry_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (repo, number, key, now, revision or "", entry or ""),
         )
     return now
 

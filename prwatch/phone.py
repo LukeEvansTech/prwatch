@@ -310,21 +310,25 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
 
     @app.post("/api/v1/delegate")
     async def delegate_json(request: Request) -> dict:
-        """The page's Delegate button, for an item the pages list now."""
+        """The page's Delegate button, for an item the pages list now. An app that knows them
+        also sends the revision and the entry_id it showed; each is checked only when sent."""
         try:
             body = json.loads(await request.body())
         except ValueError as exc:
             raise api.Problem(400, BODY) from exc
+        shown = {"revision", "entry_id"}
         if (
             not isinstance(body, dict)
-            or set(body) != {"repo", "pr", "key"}
+            or set(body) - shown != {"repo", "pr", "key"}
+            or not all(isinstance(body[k], str) for k in shown & set(body))
             or not isinstance(body["repo"], str)
             or not isinstance(body["key"], str)
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
         ):
             raise api.Problem(400, BODY)
-        repo, number, key = handed(body["repo"], str(body["pr"]), body["key"])
-        when = hand_over(db, s, repo, number, key, phone=True)
+        revision, entry = body.get("revision"), body.get("entry_id")
+        repo, number, key = handed(body["repo"], str(body["pr"]), body["key"], revision, entry)
+        when = hand_over(db, s, repo, number, key, phone=True, revision=revision, entry=entry)
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
     @app.post("/api/v1/recommendations/done")

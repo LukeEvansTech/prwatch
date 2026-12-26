@@ -13,8 +13,13 @@ the start of its next pass.
 
 Put every path behind a sign-in except `GET /delegations`, which the sweep has to reach, and
 serve that one on a private network only: it lists a repository, a number, a key and a time
-for each delegated item, private repositories included. That way a delegation can only come
-from a signed-in page.
+for each delegated item, private repositories included, and what was shown when the button was
+pressed. That way a delegation can only come from a signed-in page.
+
+What was shown is two fields, each empty when it is not known. `revision` is the pull request's
+head commit, or the fingerprint of a survey's section (its `decision_id`). `entry_id` is the
+fingerprint of a **Needs you** entry: its title, its reason and its links. A press from a page
+that no longer shows what is stored is answered with 409: reload the page and press again.
 
 ## Pages
 
