@@ -474,6 +474,12 @@ def test_a_renamed_repository_leaves_one_row_and_keeps_its_history(env):
         f"{OWNER}/store"
     ]
     assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"
+    # A PR row on a phone can still have the name from before the sweep.
+    history = "/api/v1/history"
+    current = client.get(history, params={"repo": f"{OWNER}/store", "pr": 1}).json()
+    assert current["total"] == 1 and current["items"][0]["repo"] == f"{OWNER}/store"
+    old = client.get(history, params={"repo": f"{OWNER}/SHOP", "pr": 1}).json()
+    assert old == current
     state["passes"] = [record(actions=[act])]  # the log store still names the old repository
     sweep.run(db, s)
     assert db.one("SELECT repo FROM actions")["repo"] == f"{OWNER}/store"

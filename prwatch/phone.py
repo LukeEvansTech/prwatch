@@ -182,7 +182,11 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
         where, args = acted_matching(q)
         if bool(repo) != (pr is not None):
             raise api.Problem(400, "Give both a repository and a pull request number.")
-        if repo:
+        if pr is not None:
+            if not 0 < pr < 2**63:
+                raise api.Problem(400, "Give a valid pull request number.")
+            # A retained PR row may use a repository's name before the sweep moved its actions.
+            repo = db.get("renames", {}).get(repo.lower(), repo)
             where.extend(["a.repo = ?", "a.pr = ?"])
             args.extend([repo, pr])
         total = db.one(f"SELECT COUNT(*) n {ACTED}{' AND '.join(where)}", *args)["n"]  # nosec B608

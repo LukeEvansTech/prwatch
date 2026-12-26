@@ -5,7 +5,9 @@ import json
 
 import pytest
 import test_phone
+from prwatch.config import BOTS, PREFIXES
 from prwatch.lessons import lesson_content, lessons_matching
+from prwatch.lines import whose
 from test_phone import SURVEY, act, marked, pr, seed, survey
 
 made, recs = test_phone.made, test_phone.recs
@@ -238,3 +240,39 @@ def test_exact_history_and_pull_filters_do_not_mix_repositories(made):
     filters = {"owner": "EXAMPLE", "checks": "red", "q": "garden"}
     for author, repo in (("loop", "example/one"), ("hand-written", "example/two")):
         assert [r["repo"] for r in rows(client, "/api/v1/pulls", who=author, **filters)] == [repo]
+
+
+def test_exact_history_accepts_only_positive_sqlite_numbers(made):
+    client, _ = made
+    path = "/api/v1/history"
+    for number in (0, -1, 2**63, -(2**64), 10**80):
+        response = client.get(path, params={"repo": "example/one", "pr": str(number)})
+        assert response.status_code == 400, number
+    assert not rows(client, path, repo="example/one", pr=2**63 - 1)
+
+
+def test_author_filters_agree_with_the_rows_for_bots_and_forks(made):
+    client, db = made
+    names = (*BOTS, BOTS[0].upper(), "author")
+    branches = ("fix", "fix/" + PREFIXES[0], PREFIXES[0].upper(), *PREFIXES)
+    number = 0
+    for author in names:
+        for branch in branches:
+            for same in (True, False):
+                number += 1
+                pr(
+                    db,
+                    "example/shop",
+                    number,
+                    "Garden",
+                    author,
+                    "2026-01-02T12:00:00Z",
+                    head_ref=branch + "topic",
+                    same_repo=same,
+                )
+    pulls = db.all("SELECT * FROM prs")
+    for category in ("loop", "hand-written"):
+        expected = {r["number"] for r in pulls if whose(r) == category}
+        for search in ("", "garden"):
+            got = rows(client, "/api/v1/pulls", who=category, q=search)
+            assert {r["number"] for r in got} == expected
