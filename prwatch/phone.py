@@ -316,13 +316,10 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             body = json.loads(await request.body())
         except ValueError as exc:
             raise api.Problem(400, BODY) from exc
-        shown = {"revision", "entry_id"}
         if (
             not isinstance(body, dict)
-            or set(body) - shown != {"repo", "pr", "key"}
-            or not all(isinstance(body[k], str) for k in shown & set(body))
-            or not isinstance(body["repo"], str)
-            or not isinstance(body["key"], str)
+            or set(body) - {"revision", "entry_id"} != {"repo", "pr", "key"}
+            or not all(isinstance(v, str) for k, v in body.items() if k != "pr")
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
         ):
             raise api.Problem(400, BODY)

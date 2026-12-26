@@ -505,10 +505,9 @@ def test_what_the_loop_reads_keeps_its_four_fields_first(made):
     seed(db)
     # The time seed() stored, not a second clock read that can land in the next second.
     when = db.one("SELECT * FROM delegations")[3]
-    assert client.get("/delegations").content == (
-        f'[{{"time":"{when}","repo":"example/widgets","pr":12,"key":"pr",'
-        '"revision":"","entry_id":""}]'
-    ).encode()
+    old = f'"time":"{when}","repo":"example/widgets","pr":12,"key":"pr"'
+    new = '"revision":"","entry_id":""'
+    assert client.get("/delegations").text == f"[{{{old},{new}}}]"
 
 
 def test_a_delegated_recommendation_shows_the_loops_reply(recs):

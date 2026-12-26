@@ -230,8 +230,9 @@ def handed(repo: str, number: str, key: str, *shown: str | None) -> tuple[str, i
         or (repo and not REPO.fullmatch(repo))
         or not re.fullmatch(r"\d{1,7}", number)
         or bool(repo) != (int(number) > 0)
-        or any(v and not SHOWN.fullmatch(v) for v in shown)
     ):
+        raise HTTPException(400, NOT_HANDED)
+    if any(v and not SHOWN.fullmatch(v) for v in shown):
         raise HTTPException(400, NOT_HANDED)
     return repo, int(number), key
 
