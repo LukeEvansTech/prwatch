@@ -14,6 +14,7 @@ from fieldkit import net
 API = "https://api.github.com"
 PAGE = 100
 MAX_PAGES = 10  # the search and check-run APIs stop at 1,000 results
+PULL_BODY_MAX = 4000  # characters kept of a pull request's text; the pages read it on every draw
 
 
 def _get(path: str, token: str, **params: Any) -> Any:
@@ -63,9 +64,20 @@ def open_prs(owner: str, token: str) -> list[dict]:
     ]
 
 
+def _opening(text: str) -> str:
+    """The first PULL_BODY_MAX characters of a text at most, ending with a whole line. Only a
+    text whose first line is longer than that is cut inside a line."""
+    if len(text) <= PULL_BODY_MAX:
+        return text
+    end = text.rfind("\n", 0, PULL_BODY_MAX + 1)
+    return text[: end if end > 0 else PULL_BODY_MAX]
+
+
 def marked(owner: str, mark: str, token: str) -> list[dict]:
     """What a survey left in one account, newest first: issues labelled ``mark`` and pull
-    requests from a branch named ``mark/...``, open or not."""
+    requests from a branch named ``mark/...``, open or not. Of a pull request's text only the
+    opening is kept, for its source links; an issue's is kept whole, because a decision is
+    known by a fingerprint of its section."""
     out: list[dict] = []
     for kind, q in (("issue", f'is:issue label:"{mark}"'), ("pr", f"is:pr head:{mark}")):
         for hit in _pages(
@@ -79,6 +91,7 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                 i = _get(f"repos/{repo}/issues/{int(hit['number'])}", token)
                 if not any(label["name"].lower() == mark.lower() for label in i["labels"]):
                     continue
+            body = i.get("body") or ""
             merged = bool((i.get("pull_request") or {}).get("merged_at"))
             out.append(
                 {
@@ -91,7 +104,7 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                     "created": i["created_at"],
                     "updated": i.get("updated_at"),
                     "closed": i.get("closed_at") or "",
-                    "body": i.get("body") or "",
+                    "body": _opening(body) if kind == "pr" else body,
                 }
             )
     return out

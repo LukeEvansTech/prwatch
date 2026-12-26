@@ -2,9 +2,11 @@
 
 # pylint: disable=unused-argument
 
+import time
+
 import pytest
 from fieldkit import net
-from prwatch import github
+from prwatch import github, recs
 
 
 def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypatch):
@@ -96,3 +98,51 @@ def test_an_empty_page_before_the_end_is_a_failed_read(monkeypatch):
     monkeypatch.setattr(github, "_get", lambda path, token, **p: lists[path.rsplit("/", 1)[1]](p))
     with pytest.raises(ValueError, match="100 of 150 check_runs"):
         github.checks("acme/shop", "abc", "x")
+
+
+def kept(monkeypatch, kind, body):
+    """The text marked() keeps of one closed issue or pull request."""
+    hit = {
+        "id": 1,
+        "repository_url": "https://api.github.com/repos/acme/shop",
+        "number": 1,
+        "title": "Survey",
+        "html_url": "https://github.com/acme/shop/issues/1",
+        "state": "closed",
+        "created_at": "2026-01-01T00:00:00Z",
+        "body": body,
+    }
+    lists = {k: paged("items", [hit] if k == f"is:{kind}" else []) for k in ("is:issue", "is:pr")}
+    monkeypatch.setattr(github, "_get", lambda path, token, **p: lists[p["q"].split()[0]](p))
+    got = github.marked("acme", "survey", "x")
+    assert [i["kind"] for i in got] == [kind]
+    return got[0]["body"]
+
+
+def test_a_long_pull_request_text_is_kept_up_to_a_whole_line(monkeypatch):
+    link = "[b](https://github.com/bo/ops/pull/77)"
+    line = "One more line of notes.\n"
+    body = f"From {link}.\n" + line * 3000
+    got = kept(monkeypatch, "pr", body)
+    assert github.PULL_BODY_MAX - len(line) <= len(got) <= github.PULL_BODY_MAX
+    assert body.startswith(got + "\n")
+    assert [s["id"] for s in recs.sources(got)] == ["#77"]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_a_pull_request_text_is_whole_up_to_the_maximum(monkeypatch, extra):
+    body = "x" * (github.PULL_BODY_MAX + extra)
+    assert kept(monkeypatch, "pr", body) == "x" * github.PULL_BODY_MAX
+
+
+def test_a_long_issue_text_is_kept_whole(monkeypatch):
+    body = "## 1. Quiet the logs\n\n" + "One more line of notes.\n" * 3000
+    assert kept(monkeypatch, "issue", body) == body
+
+
+def test_the_sources_of_a_long_pull_request_text_are_read_quickly(monkeypatch):
+    got = kept(monkeypatch, "pr", "[" * 65_000)
+    assert len(got) == github.PULL_BODY_MAX
+    began = time.perf_counter()
+    assert not recs.sources(got)
+    assert time.perf_counter() - began < 10  # a fraction of a second, with room for a slow runner
