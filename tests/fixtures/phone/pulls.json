@@ -20,6 +20,7 @@
         "repo": "example/widgets",
         "pr": 9,
         "key": "pr",
+        "revision": "",
         "label": "Delegate to the loop",
         "delegated_text": null
       }
@@ -44,6 +45,7 @@
         "repo": "example/widgets",
         "pr": 12,
         "key": "pr",
+        "revision": "",
         "label": "Delegate again",
         "delegated_text": "Delegated 2 h ago"
       }
@@ -68,6 +70,7 @@
         "repo": "example/gadgets",
         "pr": 8,
         "key": "pr",
+        "revision": "",
         "label": "Delegate to the loop",
         "delegated_text": null
       }
@@ -76,5 +79,32 @@
   "page": 1,
   "pages": 1,
   "per_page": 50,
-  "total": 3
+  "total": 3,
+  "filters": {
+    "owners": ["example"],
+    "who": [
+      {
+        "value": "hand-written",
+        "label": "Hand-written"
+      },
+      {
+        "value": "loop",
+        "label": "The loop's"
+      }
+    ],
+    "checks": [
+      {
+        "value": "red",
+        "label": "Failing"
+      },
+      {
+        "value": "pending",
+        "label": "Running"
+      },
+      {
+        "value": "green",
+        "label": "Passing"
+      }
+    ]
+  }
 }

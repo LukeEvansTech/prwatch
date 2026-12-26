@@ -40,9 +40,11 @@ from .views import (
     BODY,
     CHECK_TONES,
     CHECK_WORDS,
+    CHECKS,
     DELEGATED,
     ITEMS,
     NO_NEWSLETTER,
+    WHO,
     acted,
     acted_matching,
     action_word,
@@ -52,13 +54,12 @@ from .views import (
     hand_over,
     handed,
     latest_report,
+    need_target,
     newsletter_days,
-    open_prs,
     parse_time,
     pr_target,
-    pull_words,
+    pull_page,
     replies_for,
-    target,
 )
 
 
@@ -75,7 +76,9 @@ def links(item: dict) -> list[dict]:
     ]
 
 
-def report_json(report: dict, delegated: dict | None = None) -> dict:
+def report_json(
+    report: dict, db: DB, configured: bool = False, delegated: dict | None = None
+) -> dict:
     """What the Needs you page shows of a report: the headline, the needs and the majors. With
     ``delegated``, each need's Delegate button too (a newsletter has none)."""
     needs = []
@@ -88,7 +91,7 @@ def report_json(report: dict, delegated: dict | None = None) -> dict:
             "command": str(n.get("command") or ""),
         }
         if delegated is not None:
-            need["delegate"] = button_json(button(target(n), delegated))
+            need["delegate"] = button_json(button(need_target(db, n, configured), delegated))
         needs.append(need)
     return {
         "headline": report.get("headline") or "",
@@ -131,13 +134,15 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
         return {
             "published": bool(report),
             "as_of": api.iso(parse_time(at)),
-            **report_json(report, app.state.delegated()),
+            **report_json(report, db, bool(s.recommend), app.state.delegated()),
         }
 
     @app.get("/api/v1/pulls")
-    def pulls_json(request: Request, q: str = "") -> dict:
+    def pulls_json(
+        request: Request, q: str = "", owner: str = "", who: str = "", checks: str = ""
+    ) -> dict:
         n = api.page_number(request)
-        rows = [r for r in open_prs(db) if matches(q, pull_words(r))]
+        rows, total = pull_page(db, n, q, owner, who, checks)
         when = app.state.delegated()
         return api.paged(
             [
@@ -159,17 +164,32 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
                     "lines": pull_lines(r),
                     "delegate": button_json(button(pr_target(r), when)),
                 }
-                for r in rows[(n - 1) * api.PER_PAGE : n * api.PER_PAGE]
+                for r in rows
             ],
             n,
-            len(rows),
-        )
+            total,
+        ) | {
+            "filters": {
+                "owners": s.owners,
+                "who": [{"value": k, "label": label} for k, label in WHO],
+                "checks": [{"value": k, "label": label} for k, label in CHECKS],
+            },
+        }
 
     @app.get("/api/v1/history")
-    def history_json(request: Request, q: str = "") -> dict:
+    def history_json(request: Request, q: str = "", repo: str = "", pr: int | None = None) -> dict:
         n = api.page_number(request)
         where, args = acted_matching(q)
-        total = db.one(f"SELECT COUNT(*) n {ACTED}{where[0]}", *args)["n"]  # nosec B608
+        if bool(repo) != (pr is not None):
+            raise api.Problem(400, "Give both a repository and a pull request number.")
+        if pr is not None:
+            if not 0 < pr < 2**63:
+                raise api.Problem(400, "Give a valid pull request number.")
+            # A retained PR row may use a repository's name before the sweep moved its actions.
+            repo = db.get("renames", {}).get(repo.lower(), repo)
+            where.extend(["a.repo = ?", "a.pr = ?"])
+            args.extend([repo, pr])
+        total = db.one(f"SELECT COUNT(*) n {ACTED}{' AND '.join(where)}", *args)["n"]  # nosec B608
         rows = acted(db, where, args, api.PER_PAGE, (n - 1) * api.PER_PAGE)
         return api.paged(
             [
@@ -224,7 +244,7 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             "id": row["id"],
             "day": str(report.get("date") or row["time"][:10]),
             "time": api.iso(parse_time(row["time"])),
-            **report_json(report),
+            **report_json(report, db),
             "handwritten": [
                 {
                     "title": str(h.get("title") or ""),

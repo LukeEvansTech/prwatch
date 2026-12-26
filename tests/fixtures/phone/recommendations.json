@@ -42,6 +42,7 @@
         "repo": "example/garden",
         "pr": 40,
         "key": "rec-1",
+        "revision": "5863b70cb7dc8a2cc25d16fd37d8558ad193f59c49fb94e009defef303fcb9bc",
         "label": "Delegate to the loop",
         "delegated_text": null
       },
@@ -67,6 +68,7 @@
         "repo": "example/garden",
         "pr": 40,
         "key": "rec-2",
+        "revision": "e22284a12c65eb8b478d6cd2a8a499d694a29a66dbcc4432912ce27134d80fbd",
         "label": "Delegate again",
         "delegated_text": "Delegated 2 h ago"
       },
