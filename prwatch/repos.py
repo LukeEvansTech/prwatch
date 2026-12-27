@@ -12,6 +12,12 @@ MIXED = UNAVAILABLE + "mixed/"  # old records without an identifiable owner
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)")
 
+# A link to a pull request or an issue, or to a page under it such as its checks.
+LINK = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d{1,7})"
+    r"(?:/[A-Za-z0-9/_-]*)?(?:[#?].*)?"
+)
+
 
 def repo_label(value: object) -> str:
     """An unavailable address is an internal key, not a repository name."""

@@ -8,6 +8,8 @@ from pathlib import Path
 from fieldkit import runs
 from fieldkit.db import DB, KV, add_column
 
+from .ownership import repair_legacy_aliases
+
 SCHEMA = runs.SCHEMA + KV + """
 -- Every pull request ever seen, open or not. state: open, merged, closed, unavailable.
 CREATE TABLE IF NOT EXISTS prs (
@@ -125,7 +127,7 @@ def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
-    add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
+    upgrade = add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
     # Old names the account could not confirm when this pass was first read.
     add_column(c, "passes", "unwatched", "TEXT NOT NULL DEFAULT '[]'")
     add_column(c, "settled", "decision_id", "TEXT")
@@ -137,6 +139,9 @@ def migrate(c: sqlite3.Connection) -> None:
     # and the fingerprint of the report's entry. Empty: nothing was, or a press before this.
     add_column(c, "delegations", "revision", "TEXT NOT NULL DEFAULT ''")
     add_column(c, "delegations", "entry_id", "TEXT NOT NULL DEFAULT ''")
+    if upgrade:
+        # Retire contradicted aliases before serving any old decisions or delegations.
+        repair_legacy_aliases(c)
 
 
 def open_db(path: Path) -> DB:

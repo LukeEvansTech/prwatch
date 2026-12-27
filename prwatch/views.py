@@ -24,7 +24,7 @@ from .recs import (
     rec_target,
     recommendations,
 )
-from .repos import matches_owner, pass_names, repo_ids, resolve
+from .repos import LINK, matches_owner, pass_names, repo_ids, resolve
 
 # What a read counts: every record it took in (pull requests, the loop's runs, lessons).
 ITEMS = ("record", "records")
@@ -78,11 +78,6 @@ def action_word(action: str) -> str:
 KEY = re.compile(r"[a-z0-9-]{1,80}")
 # What a press says it was shown: a commit, a decision_id or an entry_id.
 SHOWN = re.compile(r"[0-9a-f]{1,64}")
-# A link to a pull request or an issue, or to a page under it such as its checks.
-LINK = re.compile(
-    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d{1,7})"
-    r"(?:/[A-Za-z0-9/_-]*)?(?:[#?].*)?"
-)
 # The mail goes out before the pass is published, and the page waits for the sweep after that.
 NO_NEWSLETTER = "Newsletter not found. If its mail has just arrived, try again in 15 minutes."
 # The Delegate button's words, on the pages and the phone alike.

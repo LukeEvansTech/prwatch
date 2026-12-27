@@ -872,10 +872,10 @@ def test_upgrade_moves_only_identified_pulls_left_under_a_reused_alias(renamed, 
     # owner opened a same-number pull at shop and then moved again.
     insert = (
         "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
-        "VALUES (?, ?, ?, ?, ?, 'test', '', '', '', ?, '')"
+        "VALUES (?, ?, ?, ?, ?, 'test', '', '2026-01-03', '', ?, '')"
     )
-    db.run(insert, SHOP, 1, "second owner", "open", 2, "before")
-    db.run(insert, SHOP, 8, "different owner", "closed", 3, "before")
+    db.run(insert, SHOP, 1, "second owner", "open", 2, "2026-01-03 12:00:00")
+    db.run(insert, SHOP, 8, "different owner", "closed", 3, "2026-01-03 12:00:00")
     if duplicate:
         db.run(insert, MARKET, 1, "current", "merged", 2, "current")
     state["names"] = {SHOP: (MARKET, 2), STORE: (STORE, 1), MARKET: (MARKET, 2)}

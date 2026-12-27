@@ -3,7 +3,7 @@
 import pytest
 import test_ownership_changes
 from fastapi.testclient import TestClient
-from prwatch import sweep
+from prwatch import sweep, views
 from prwatch.db import open_db
 from prwatch.web import create_app
 from test_app import BODY, found, marked_item, record
@@ -19,11 +19,14 @@ renamed = test_ownership_changes.renamed
 def test_upgrade_keeps_same_number_pulls_when_the_alias_is_reclaimed(renamed, next_owner):
     s, db, state = renamed
     db.run("DELETE FROM repositories")
-    db.run("UPDATE prs SET first_seen='original'")
+    # The first pass predates the creation of the second owner's pull.
+    original, second = "2026-01-01 12:00:00", "2026-01-03 12:00:00"
+    db.run("UPDATE prs SET first_seen=?", original)
     db.run(
         "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
-        "VALUES (?, 1, 'second owner', 'open', 2, 'test', '', '', '', 'second', '')",
+        "VALUES (?, 1, 'second owner', 'open', 2, 'test', '', '2026-01-03', '', ?, '')",
         SHOP,
+        second,
     )
     first = SHOP if next_owner == 1 else STORE
     state.update(open=[found(1)], ended={}, names={SHOP: (SHOP, next_owner), STORE: (first, 1)})
@@ -31,16 +34,16 @@ def test_upgrade_keeps_same_number_pulls_when_the_alias_is_reclaimed(renamed, ne
     sweep.run(db, s)
     assert actions(db) == {"first": first, "after": SHOP}
     row = db.one("SELECT * FROM prs WHERE repo_id=2 AND number=1")
-    assert row and row["first_seen"] == "second" and row["state"] == "unavailable"
-    assert db.one("SELECT first_seen FROM prs WHERE repo_id=1")["first_seen"] == "original"
+    assert row and row["first_seen"] == second and row["state"] == "unavailable"
+    assert db.one("SELECT first_seen FROM prs WHERE repo_id=1")["first_seen"] == original
 
     state["names"][MARKET] = (MARKET, 2)
     state["open"].append({**found(1), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/1"})
     for _ in range(2):
         sweep.run(db, s)
         rows = {r["repo_id"]: r for r in db.all("SELECT * FROM prs WHERE number=1")}
-        assert rows[1]["repo"] == first and rows[1]["first_seen"] == "original"
-        assert rows[2]["repo"] == MARKET and rows[2]["first_seen"] == "second"
+        assert rows[1]["repo"] == first and rows[1]["first_seen"] == original
+        assert rows[2]["repo"] == MARKET and rows[2]["first_seen"] == second
         assert rows[2]["state"] == "open"
         assert rows[next_owner]["repo"] == SHOP
         assert not db.one("SELECT * FROM prs WHERE repo LIKE '@unavailable/%'")
@@ -428,3 +431,129 @@ def test_mixed_name_unknown_pull_cannot_use_another_owners_outcome(
         assert row["repo"].startswith("@unavailable/mixed/")
         assert (row["title"], row["state"], row["repo_id"]) == ("unknown", "unavailable", None)
     assert actions(db)["first"] == "@unavailable/1"
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+@pytest.mark.parametrize("destination", [SHOP, MARKET])
+@pytest.mark.parametrize("startup", [False, True])
+def test_old_alias_with_replacement_pulls_separates_actions_and_blocks_old_decisions(
+    renamed, startup, destination, overlap
+):
+    s, db, state = renamed
+    # The earlier reader applied renames to actions and presses, leaving
+    # the original link only in the pass report and the cached issue.
+    db.run("DELETE FROM repositories")
+    insert = (
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,9,'old pull','closed',?,'test','','2026-01-03','','2026-01-03','')"
+    )
+    db.run(insert, SHOP, 2)
+    if overlap:
+        db.run(insert, STORE, 1)
+    url = found(9)["url"]
+    need = {"key": "plan", "title": "review", "url": url, "actions": [{"url": url + "#discussion"}]}
+    action = {"repo": SHOP, "pr": 9, "action": "left", "why": "review"}
+    old = {**record("old", [action], {"needs_you": [need]}), "_time": "2026-01-04T12:00:00Z"}
+    state["passes"].append(old)
+    assert sweep.store_pass(db, old)
+    assert actions(db) == {"first": STORE, "old": STORE}
+    db.run(
+        "INSERT INTO delegations(repo,pr,key,time,revision) VALUES (?,9,'pr',datetime('now'),'abc')",
+        STORE,
+    )
+    db.run("INSERT INTO settled(repo,pr,n,time) VALUES (?,5,1,'2026-01-04')", STORE)
+    db.run("INSERT INTO put_backs VALUES (?,5,2,'section','2026-01-04')", STORE)
+    issue = {**marked_item("issue", 5, "open", BODY), "repo": STORE}
+    db.put("recommendations", {"items": [issue]})
+    if startup:
+        db.run("ALTER TABLE passes DROP COLUMN generation")
+        db.run("ALTER TABLE passes DROP COLUMN unwatched")
+        db.run("DROP TABLE repositories")
+        db.run("DROP TABLE unresolved_names")
+        db.run("DROP TABLE reused_names")
+        db = open_db(db.path)
+    else:
+        sweep.Ownership(db, s)
+    report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='old'"))
+    [need] = report["needs_you"]
+    assert need["_blocked"] and not need["url"] and not need["actions"][0]["url"]
+    assert not db.get("recommendations", {})["items"]
+    for table in ("delegations", "settled", "put_backs"):
+        row = db.one(f"SELECT repo FROM {table}")  # nosec B608
+        assert row["repo"].startswith("@unavailable/")
+    assert not TestClient(create_app(s, db)).get("/delegations").json()
+    state.update(
+        open=[found(9)],
+        names={SHOP: (destination, 2), STORE: (STORE, 1), MARKET: (destination, 2)},
+        ended={},
+    )
+    state["passes"].append({**old, "id": "new", "_time": "2026-01-05T12:00:00Z"})
+    for _ in range(2):
+        sweep.run(db, s)
+        db = open_db(db.path)
+        history = actions(db)
+        assert history["first"] == STORE and history["new"] == destination
+        assert (
+            history["old"].startswith("@unavailable/") if overlap else history["old"] == destination
+        )
+        old_report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='old'"))
+        assert not old_report["needs_you"][0]["url"]
+        fresh = views.read_report(db, db.one("SELECT * FROM passes WHERE id='new'"))
+        assert fresh["needs_you"][0]["url"] == f"https://github.com/{destination}/pull/9"
+
+    # A later owner takes the original spelling while the recovered action
+    # and the first verified pass follow ID 2 together, even on replay.
+    depot = "acme/depot"
+    state["names"].update({SHOP: (SHOP, 3), MARKET: (depot, 2), depot: (depot, 2)})
+    state["open"] = [
+        {**found(9), "repo": depot, "url": f"https://github.com/{depot}/pull/9"},
+        found(9),
+    ]
+    state["passes"].append({**old, "id": "latest", "_time": "2026-01-06T12:00:00Z"})
+    for _ in range(2):
+        sweep.run(db, s)
+        history = actions(db)
+        assert history["first"] == STORE and history["latest"] == SHOP
+        assert history["new"] == depot
+        assert history["old"].startswith("@unavailable/") if overlap else history["old"] == depot
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "{",
+        "null",
+        '{"needs_you":null,"handwritten":[null,3]}',
+        '{"needs_you":"wrong","majors":[{"url":true}]}',
+        '{"needs_you":[{"url":"https://github.com/acme/store/pull/9"}]}',
+        '{"needs_you":[{"repo":"acme/store","url":"https://github.com/acme/shop/pull/9"}]}',
+    ],
+)
+def test_malformed_or_contradictory_alias_evidence_stays_detached_on_startup(renamed, report):
+    _, db, _ = renamed
+    db.run("DELETE FROM repositories")
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,9,'old pull','closed',2,'test','','2026-01-01','','2026-01-01','')",
+        SHOP,
+    )
+    db.run("UPDATE actions SET pr=9")
+    db.run("UPDATE passes SET report=?", report)
+    db.run("ALTER TABLE passes DROP COLUMN generation")
+    db = open_db(db.path)
+    assert actions(db)["first"].startswith("@unavailable/mixed/")
+
+
+def test_confirmed_reader_bindings_survive_another_legacy_alias_pull(renamed):
+    s, db, _ = renamed
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,9,'stale pull','closed',2,'test','','2026-01-03','','2026-01-03','')",
+        SHOP,
+    )
+    db.run("INSERT INTO settled(repo,pr,n,time) VALUES (?,5,1,'2026-01-04')", STORE)
+    db = open_db(db.path)
+    sweep.run(db, s)
+    assert db.one("SELECT repo FROM settled")["repo"] == STORE
+    report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='first'"))
+    assert report["needs_you"][0]["url"] == f"https://github.com/{STORE}/pull/1"

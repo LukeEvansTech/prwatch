@@ -13,8 +13,8 @@ from fieldkit.db import DB
 
 from . import github
 from .config import Settings
-from .recs import REPLY_KEY, REPO, put_back
-from .repos import MIXED, UNAVAILABLE, repo_history, resolve
+from .recs import REPLY_KEY, REPO, is_number, put_back
+from .repos import LINK, MIXED, UNAVAILABLE, repo_history, resolve
 
 log = logging.getLogger(__name__)
 
@@ -48,9 +48,6 @@ class Ownership:
         self.aliases = {k: v for k, v in aliases.items() if k.lower() != v.lower()}
         if self.aliases != aliases:
             db.put("renames", self.aliases)
-        known, mixed = repo_history(db)
-        self.known = {k: v for k, v in known.items() if k not in self.aliases}
-        self.mixed = mixed.difference(self.aliases)
         # Older readers could store the replacement's pulls under a name
         # that still redirected the original owner's reports and actions.
         self.alias_pulls: dict[int, set[str]] = {}
@@ -61,6 +58,13 @@ class Ownership:
                 json.dumps(self.aliases),
             ):
                 self.alias_pulls.setdefault(row["repo_id"], set()).add(row["repo"].lower())
+        if self.alias_pulls and not db.one("SELECT 1 FROM repositories LIMIT 1"):
+            # The schema may already be current when importing legacy history.
+            with db.tx() as c:
+                repair_legacy_aliases(c)
+        known, mixed = repo_history(db)
+        self.known = {k: v for k, v in known.items() if k not in self.aliases}
+        self.mixed = mixed.difference(self.aliases)
         self.fresh_pulls: set[tuple[int, int]] = set()
         self.checked: set[str] = set()
         self.locations: dict[int, str] = {}
@@ -112,6 +116,8 @@ class Ownership:
                 continue
             # A missing spelling may still be useful in a loop report. It cannot
             # identify the owner of new decisions, even if a past alias is known.
+            # A name seen only in a loop pass stays unverified until a pull or
+            # survey identifies it. A log read need not query every new name.
             if decisions or known or name in self.failed or parked:
                 if not self.check(name) or (decisions and name in self.missing):
                     pending.add(name)
@@ -432,8 +438,114 @@ def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
     return pulls
 
 
-def _relocate(c: sqlite3.Connection, moves: dict[str, str]) -> None:
-    """Use temporary names only inside this transaction, even for cycles."""
+def repair_legacy_aliases(c: sqlite3.Connection) -> None:
+    """An old alias could fold work from two repositories into one name."""
+    if c.execute(
+        "SELECT 1 FROM repositories UNION ALL SELECT 1 FROM reused_names LIMIT 1"
+    ).fetchone():
+        return  # the new reader already recorded ownership or a replay boundary
+    groups: dict[str, set[str]] = {}
+    for alias, target in c.execute(
+        "SELECT key, value FROM json_each((SELECT value FROM kv WHERE key = 'renames'))"
+    ):
+        if alias.lower() != target.lower():
+            groups.setdefault(target.lower(), {target.lower()}).add(alias.lower())
+
+    detached: dict[str, str] = {}
+    for target, names in groups.items():
+        keys = json.dumps(sorted(names))
+        pulls: dict[int, list[sqlite3.Row]] = {}
+        original: set[int] = set()
+        others: set[int] = set()
+        for row in c.execute(
+            "SELECT repo, number, repo_id, created, first_seen FROM prs "
+            "WHERE repo IN (SELECT value FROM json_each(?))",
+            (keys,),
+        ):
+            pulls.setdefault(row["number"], []).append(row)
+            if row["repo_id"] is not None:
+                owners = original if row["repo"].lower() == target else others
+                owners.add(row["repo_id"])
+        if not original or not others or len(original | others) == 1:
+            continue
+        # The published report still carries the original spelling. Protect
+        # both names on replay and keep the pull rows for ordinary ID recovery.
+        group = {name: MIXED + uuid.uuid4().hex for name in names}
+        detached.update(group)
+        for table in ("actions", "delegations", "settled", "put_backs"):
+            c.executemany(
+                f"UPDATE {table} SET repo = ?2 WHERE repo = ?1", group.items()  # nosec B608
+            )
+        for action in c.execute(
+            "SELECT a.rowid, a.pr, a.time, a.why, p.report FROM actions a "
+            "JOIN passes p ON p.id = a.pass_id WHERE a.repo IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(group.values())),),
+        ).fetchall():
+            identity = _alias_action_owner(action, pulls.get(action["pr"], []), names, target)
+            if identity is None:
+                continue
+            if original == {identity}:
+                destination = target
+            else:
+                destination = f"{UNAVAILABLE}{identity}"
+                _remember(c, destination, identity)
+            c.execute("UPDATE actions SET repo = ? WHERE rowid = ?", (destination, action["rowid"]))
+    if detached:
+        _move_recommendations(c, detached)
+        c.executemany("INSERT INTO reused_names (name, repo) VALUES (?, ?)", detached.items())
+
+
+def _alias_action_owner(
+    action: sqlite3.Row, pulls: list[sqlite3.Row], names: set[str], target: str
+) -> int | None:
+    """A matching report cannot distinguish two possible owners of a pull number."""
+    if REPLY_KEY.match(action["why"]):
+        return None
+    candidates: dict[str, int] = {}
+    for row in pulls:
+        if row["repo_id"] is None or not _consistent_dates(
+            row["created"], row["first_seen"], row["first_seen"]
+        ):
+            return None
+        if _consistent_dates(row["created"], row["first_seen"], action["time"]):
+            candidates[row["repo"].lower()] = row["repo_id"]
+    if len(set(candidates.values())) != 1:
+        return None
+    try:
+        report = json.loads(action["report"])
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(report, dict):
+        return None
+    evidence: set[str] = set()
+    for group in ("needs_you", "majors", "handwritten"):
+        items = report.get(group) or []
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("url"), str):
+                continue
+            link = LINK.fullmatch(item["url"])
+            if not link or link[2] != "pull" or int(link[3]) != action["pr"]:
+                continue
+            source = link[1].lower()
+            if source not in names:
+                continue
+            if item.get("repo") and str(item["repo"]).lower() != source:
+                return None
+            if item.get("pr") is not None and (
+                not is_number(item["pr"]) or item["pr"] != action["pr"]
+            ):
+                return None
+            evidence.add(source)
+    if len(evidence) != 1:
+        return None
+    # A link under the old name may predate a move. A direct link at
+    # the destination cannot prove that it meant a later alias owner.
+    return candidates.get(evidence.pop(), candidates.get(target))
+
+
+def _move_recommendations(c: sqlite3.Connection, moves: dict[str, str]) -> None:
     cached = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
     if cached:
         saved = json.loads(cached[0])
@@ -444,6 +556,10 @@ def _relocate(c: sqlite3.Connection, moves: dict[str, str]) -> None:
         ]
         c.execute("UPDATE kv SET value = ? WHERE key = 'recommendations'", (json.dumps(saved),))
 
+
+def _relocate(c: sqlite3.Connection, moves: dict[str, str]) -> None:
+    """Use temporary names only inside this transaction, even for cycles."""
+    _move_recommendations(c, moves)
     temporary = {}
     for old, destination in moves.items():
         key = f"@moving/{uuid.uuid4().hex}"
