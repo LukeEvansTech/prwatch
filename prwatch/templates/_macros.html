@@ -32,7 +32,7 @@
   <input type="hidden" name="repo" value="{{ b['repo'] }}">
   <input type="hidden" name="pr" value="{{ b['pr'] }}">
   <input type="hidden" name="key" value="{{ b['key'] }}">
-  {% for name in ("revision", "entry_id") if b.get(name) %}<input type="hidden" name="{{ name }}" value="{{ b[name] }}">{% endfor %}
+  {% for name in ("revision", "entry_id", "repo_id") if b.get(name) %}<input type="hidden" name="{{ name }}" value="{{ b[name] }}">{% endfor %}
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["repo"] %}<span class="muted">{{ b["repo"] }}#{{ b["pr"] }}</span>{% endif %}
   {% if b["when"] %}
@@ -67,7 +67,7 @@
   {% for m in report.get("majors") or [] %}
   <div class="item">
     <div>
-      <b>{% if m.get("url") | github_url %}<a href="{{ m['url'] | github_url }}">{{ m.get("repo") }}#{{ m.get("pr") }}</a>{% else %}{{ m.get("repo") }}#{{ m.get("pr") }}{% endif %}
+      <b>{% if m.get("url") | github_url %}<a href="{{ m['url'] | github_url }}">{{ m.get("repo") | repo_label }}#{{ m.get("pr") }}</a>{% else %}{{ m.get("repo") | repo_label }}#{{ m.get("pr") }}{% endif %}
         {{ m.get("package") }} <span class="num">{{ m.get("from") }} → {{ m.get("to") }}</span>
         {{ fkp.badge(m.get("outcome")) }}</b>
       {% if m.get("what_changed") %}<p>{{ m["what_changed"] }}</p>{% endif %}
@@ -88,6 +88,7 @@
   <input type="hidden" name="repo" value="{{ i['repo'] }}">
   <input type="hidden" name="pr" value="{{ i['number'] }}">
   <input type="hidden" name="n" value="{{ d['n'] }}">
+  {% if i.get("repo_id") %}<input type="hidden" name="repo_id" value="{{ i['repo_id'] }}">{% endif %}
   <input type="hidden" name="decision_id" value="{{ d['decision_id'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}

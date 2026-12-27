@@ -9,7 +9,7 @@
   <span class="muted">{{ pr | whose }}, by {{ pr["author"] }}, opened {{ fkp.when(pr["created"], relative=True) }}{% if pr["merged_by"] %}, merged by {{ pr["merged_by"] }}{% endif %}</span>
 </p>
 {% if pr["failing"] %}<p>Failing: {{ pr["failing"] }}</p>{% endif %}
-<p><a class="btn primary" href="{{ pr['url'] | github_url }}">Open pull request</a></p>
+{% if pr["url"] %}<p><a class="btn primary" href="{{ pr['url'] | github_url }}">Open pull request</a></p>{% endif %}
 {{ m.delegate(pr | pr_target | button(delegated), "/pr/" ~ repo ~ "/" ~ number) }}
 {% else %}
 <p class="muted">The loop acted on this pull request, but it has not been read from GitHub.</p>

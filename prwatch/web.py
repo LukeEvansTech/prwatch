@@ -7,7 +7,6 @@ have come from a signed-in page. The list does not say who pressed the button.""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import threading
 from pathlib import Path
@@ -50,6 +49,7 @@ from .recs import (
     whole_issue,
     withdraw_ambiguous,
 )
+from .repos import DELEGATION_DAYS, UNAVAILABLE, matches_owner, repo_label
 from .views import (
     ACTION_TONES,
     ACTIONS,
@@ -58,6 +58,7 @@ from .views import (
     CHECKS,
     ITEMS,
     NO_NEWSLETTER,
+    NOT_HANDED,
     OUTCOME_TONES,
     WHO,
     acted,
@@ -75,6 +76,7 @@ from .views import (
     pass_item,
     pr_target,
     pull_words,
+    read_report,
     replies_for,
     source_item,
 )
@@ -89,7 +91,6 @@ TABS = [
     ("recs", "Recommendations", "/recommendations"),
     ("runs", "Runs", "/runs"),
 ]
-DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 
 
 def create_app(  # pylint: disable=too-many-locals,too-many-statements
@@ -113,6 +114,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(
         github_url=github_url,
+        repo_label=repo_label,
         whose=whose,
         pull_words=pull_words,
         action_word=action_word,
@@ -152,9 +154,16 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     def delegations() -> list:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
+        # The loop can read an imported press before the first sweep, or
+        # after a timeout. Withhold it while two owners still share a name.
         return db.all(
-            "SELECT * FROM delegations WHERE time > ? ORDER BY time",
+            "WITH recent AS (SELECT * FROM delegations WHERE time > ? "
+            "AND repo NOT IN (SELECT repo FROM unresolved_names) AND repo NOT LIKE ?) "
+            "SELECT * FROM recent WHERE repo NOT IN ("
+            "SELECT repo FROM prs WHERE repo IN (SELECT repo FROM recent) "
+            "GROUP BY repo HAVING MIN(repo_id) != MAX(repo_id)) ORDER BY time",
             since.replace(microsecond=0).isoformat(),
+            UNAVAILABLE + "%",
         )
 
     def delegated() -> dict:
@@ -310,11 +319,11 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     @app.get("/newsletters/{pass_id}", response_class=HTMLResponse)
     def newsletter(request: Request, pass_id: str):
-        row = db.one("SELECT time, report FROM passes WHERE id = ?", pass_id)
+        row = db.one("SELECT time, report, generation, unwatched FROM passes WHERE id = ?", pass_id)
         if not row:
             raise pages.not_found(NO_NEWSLETTER, "Open Newsletters", "/newsletters")
         return page(
-            request, "newsletter.html", "news", report=json.loads(row["report"]), when=row["time"]
+            request, "newsletter.html", "news", report=read_report(db, row), when=row["time"]
         )
 
     @app.get("/lessons", response_class=HTMLResponse)
@@ -366,6 +375,14 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "Recommendation not found", "Open Recommendations", "/recommendations"
         )
 
+    def form_repo_id(form: dict, message: str) -> int | None:
+        value = form.get("repo_id")
+        if value is None:
+            return None
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 2**63 - 1:
+            raise HTTPException(400, message)
+        return int(value)
+
     @app.post("/delegate")
     async def delegate(request: Request):
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
@@ -375,14 +392,34 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         repo, number, key = handed(
             form.get("repo", ""), form.get("pr", "0"), form.get("key", ""), revision, entry
         )
-        hand_over(db, s, repo, number, key, phone=False, revision=revision, entry=entry)
+        hand_over(
+            db,
+            s,
+            repo,
+            number,
+            key,
+            phone=False,
+            revision=revision,
+            entry=entry,
+            repo_id=form_repo_id(form, NOT_HANDED),
+        )
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
-    def settle(repo: str, number: int, n: int, decision_id: str, undo: bool = False) -> None:
+    def settle(
+        repo: str,
+        number: int,
+        n: int,
+        decision_id: str,
+        *,
+        undo: bool = False,
+        repo_id: int | None = None,
+    ) -> None:
         """Validate the displayed section and write against the same survey snapshot."""
         with db.tx() as c:
             c.execute("BEGIN IMMEDIATE")
+            if not matches_owner(db, repo, repo_id):
+                raise HTTPException(409, CHANGED)
             found = current_sections(c, repo, number, n) if s.recommend else []
             if not found:
                 raise HTTPException(404, NOT_A_DECISION)
@@ -408,6 +445,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             int(n),
             form.get("decision_id", ""),
             undo=form.get("undo") == "1",
+            repo_id=form_repo_id(form, NOT_A_DECISION),
         )
         back = form.get("back", "/recommendations")
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back

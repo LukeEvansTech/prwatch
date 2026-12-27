@@ -64,11 +64,17 @@ def _check_pages(path: str, key: str, token: str, **params: Any) -> list[dict]:
         return _pages(path, key, token, strict=True, **params)
 
 
+def _account_repo(hit: dict, owner: str) -> str:
+    """Search can lag a transfer. Only the destination account may follow the hit."""
+    repo = hit["repository_url"].split("/repos/", 1)[1]
+    return repo if repo.split("/", 1)[0].lower() == owner.lower() else ""
+
+
 def open_prs(owner: str, token: str) -> list[dict]:
     """Every open pull request in every repository of one account the token can read."""
     return [
         {
-            "repo": i["repository_url"].split("/repos/", 1)[1],
+            "repo": repo,
             "number": int(i["number"]),
             "title": i["title"],
             "author": i["user"]["login"],
@@ -78,6 +84,7 @@ def open_prs(owner: str, token: str) -> list[dict]:
             "updated": i["updated_at"],
         }
         for i in _pages("search/issues", "items", token, q=f"is:pr is:open user:{owner}")
+        if (repo := _account_repo(i, owner))
     ]
 
 
@@ -104,7 +111,9 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
             if kind == "issue" and hit["state"] == "open":
                 # The search index can lag by several revisions. Never bind a
                 # number-only completion to the text of an intermediate edit.
-                repo = hit["repository_url"].split("/repos/", 1)[1]
+                repo = _account_repo(hit, owner)
+                if not repo:
+                    continue
                 i = _get(f"repos/{repo}/issues/{int(hit['number'])}", token)
                 if not any(label["name"].lower() == mark.lower() for label in i["labels"]):
                     continue
@@ -125,6 +134,12 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                 }
             )
     return out
+
+
+def repository(repo: str | int, token: str) -> dict:
+    """The name and identity GitHub answers for, including after a redirect."""
+    data = _get(f"repositories/{repo}" if isinstance(repo, int) else f"repos/{repo}", token)
+    return {"repo": data["full_name"], "repo_id": int(data["id"])}
 
 
 def pull(repo: str, number: int, token: str) -> dict:

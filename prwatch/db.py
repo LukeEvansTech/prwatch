@@ -8,8 +8,10 @@ from pathlib import Path
 from fieldkit import runs
 from fieldkit.db import DB, KV, add_column
 
+from .ownership import repair_legacy_aliases
+
 SCHEMA = runs.SCHEMA + KV + """
--- Every pull request ever seen, open or not. state: open, merged, closed.
+-- Every pull request ever seen, open or not. state: open, merged, closed, unavailable.
 CREATE TABLE IF NOT EXISTS prs (
     repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
     number INTEGER NOT NULL,
@@ -34,11 +36,27 @@ CREATE TABLE IF NOT EXISTS prs (
 );
 CREATE INDEX IF NOT EXISTS prs_state ON prs (state);
 CREATE INDEX IF NOT EXISTS prs_open_order ON prs (created, repo, number) WHERE state = 'open';
+-- The repository GitHub last identified at a name, even with no open pull requests.
+-- Older pulls at the same name may still belong to a different repository.
+CREATE TABLE IF NOT EXISTS repositories (
+    repo TEXT PRIMARY KEY COLLATE NOCASE,
+    repo_id INTEGER NOT NULL,
+    reused INTEGER NOT NULL DEFAULT 0
+);
+-- A changed or unwatched name whose ownership must be rechecked before use.
+CREATE TABLE IF NOT EXISTS unresolved_names (repo TEXT PRIMARY KEY COLLATE NOCASE);
 -- One row per pass of the loop: what it published. id is the loop's run id.
 CREATE TABLE IF NOT EXISTS passes (
     id TEXT PRIMARY KEY,
     time TEXT NOT NULL,
     report TEXT NOT NULL
+);
+-- Each time a name is taken by another repository, remember where it led before.
+-- Passes already read keep that meaning, even if their records arrive again.
+CREATE TABLE IF NOT EXISTS reused_names (
+    generation INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    repo TEXT NOT NULL COLLATE NOCASE
 );
 -- What a pass did to one pull request.
 CREATE TABLE IF NOT EXISTS actions (
@@ -109,6 +127,9 @@ def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
+    upgrade = add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
+    # Old names the account could not confirm when this pass was first read.
+    add_column(c, "passes", "unwatched", "TEXT NOT NULL DEFAULT '[]'")
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):
@@ -118,6 +139,9 @@ def migrate(c: sqlite3.Connection) -> None:
     # and the fingerprint of the report's entry. Empty: nothing was, or a press before this.
     add_column(c, "delegations", "revision", "TEXT NOT NULL DEFAULT ''")
     add_column(c, "delegations", "entry_id", "TEXT NOT NULL DEFAULT ''")
+    if upgrade:
+        # Retire contradicted aliases before serving any old decisions or delegations.
+        repair_legacy_aliases(c)
 
 
 def open_db(path: Path) -> DB:

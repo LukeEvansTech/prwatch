@@ -19,7 +19,9 @@ from fieldkit.db import DB
 
 from . import github, logs, opener, recs
 from .config import Settings
+from .ownership import Ownership
 from .recs import is_number, remember
+from .repos import DELEGATION_DAYS, MIXED, UNAVAILABLE, named_repos, pass_names, resolve
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -37,36 +39,73 @@ def _why(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"[:300]
 
 
-def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
+def read_owner(
+    db: DB, s: Settings, owner: str, ownership: Ownership | None = None
+) -> tuple[int, bool]:
     """Store one account's open pull requests; (how many, whether anything was skipped)."""
     token = s.token(owner)
     if not token:
         raise ValueError("no token for this account")
     found = github.open_prs(owner, token)
     stamp, partial = runs.now(), False
-    followed: set[str] = set()
+    ownership = ownership or Ownership(db, s)
+    watched = {o.lower() for o in s.owners}
+    listed = {p["repo"].lower() for p in found}
     for p in found:
         try:
-            # The name the search gave is the one it is stored under, whatever it is now.
+            # Search may lag behind a redirect we have already followed.
+            name = p["repo"].lower()
             read = github.pull(p["repo"], p["number"], token)
+            if not ownership.check(name, read):
+                ownership.unread(name, p["number"])
+                partial = True
+                continue
             p.update({**read, "repo": p["repo"]})
-            if read["repo"].lower() == p["repo"].lower() and p["repo"] not in followed:
-                followed.add(p["repo"])
-                _follow(db, read["repo_id"], p["repo"], token)
-            p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
+            resolve(p, ownership.aliases)
+            p["checks"], p["failing"] = github.checks(
+                p["repo"], p["head_sha"], s.token(p["repo"].split("/")[0])
+            )
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
+            if "repo_id" not in p and (
+                name in ownership.aliases or name in ownership.known or name in ownership.mixed
+            ):
+                # The repository endpoint may still identify the owner for other reads.
+                # A search hit alone cannot tell a redirect from a different repository.
+                # Do not copy its title over a known pull or keep yesterday's green checks.
+                ownership.unread(name, p["number"])
+                partial = True
+                continue
             # Checks belong to one commit. Without a fresh read they are unknown, not whatever
             # an earlier commit showed.
             p["checks"], p["failing"], partial = "", "", True
         _store(db, p, stamp)
+        if "repo_id" in p:
+            ownership.fresh_pulls.add((p["repo_id"], p["number"]))
+    # Verify missing open pulls before asking for their outcomes. Their old
+    # number may already identify a different pull at the previous name.
+    active = {
+        r["repo"].lower()
+        for r in db.all(
+            "SELECT repo FROM prs WHERE state = 'open' UNION SELECT repo FROM unresolved_names "
+            "UNION SELECT repo FROM delegations WHERE julianday(time) > julianday('now') - ?",
+            DELEGATION_DAYS,
+        )
+    }
+    missing = {n for n in active - listed if n.startswith(owner.lower() + "/")}
+    if ownership.pending(missing):
+        partial = True
     open_now = {(p["repo"].lower(), p["number"]) for p in found}
+    uncertain = ownership.uncertain
     for row in db.all(
-        "SELECT repo, number FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
+        "SELECT repo, number, repo_id FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
         owner.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%",
     ):
-        if (row["repo"].lower(), row["number"]) in open_now:
+        name = row["repo"].lower()
+        if (name, row["number"]) in open_now:
             continue
+        if name in uncertain and name not in ownership.uncertain:
+            continue  # a previous outcome already separated these rows
         try:  # gone from the open list: ask GitHub how it ended
             end = github.pull(row["repo"], row["number"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
@@ -74,12 +113,23 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
             partial = True
             continue
         repo = row["repo"]
-        watched = {o.lower() for o in s.owners}
+        binding = ownership.aliases.get(repo.lower(), repo).lower()
+        identity = row["repo_id"] or ownership.known.get(binding)
+        if name in uncertain or (identity is not None and identity != end["repo_id"]):
+            # The read can identify the repository even after metadata failed.
+            # A mixed history may move every row, invalidating this snapshot.
+            ownership.unread(repo.lower(), row["number"])
+            ownership.check(repo, end)
+            partial = True
+            continue
         # Moved to an account that is not watched: it keeps its old name here, which GitHub
         # still answers for, or no later read would ever find it again.
         if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
             repo = end["repo"]
-            _renamed(db, row["repo"], repo)
+            if not ownership.check(row["repo"].lower(), end):
+                ownership.unread(row["repo"].lower(), row["number"])
+                partial = True
+                continue
             if (repo.lower(), row["number"]) in open_now:  # read in full above, under its new name
                 continue
         if end["state"] == "open":  # the search lags behind; its checks were not read
@@ -107,55 +157,6 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
     return len(found), partial
 
 
-def _follow(db: DB, repo_id: int, name: str, token: str) -> None:
-    """Bring what is stored for a repository under any earlier name to the name it has now: a
-    pull request closed before a rename and reopened after it is one pull request."""
-    db.run("UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL", repo_id, name)
-    for row in db.all(
-        "SELECT repo, MIN(number) number FROM prs WHERE repo_id = ? AND repo != ? GROUP BY repo",
-        repo_id,
-        name,
-    ):
-        try:  # another repository may have taken the old name since: only GitHub knows
-            leads_here = github.pull(row["repo"], row["number"], token)["repo_id"] == repo_id
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            log.warning("%s not followed to %s: %s", row["repo"], name, _why(e))
-            continue
-        if leads_here:
-            _renamed(db, row["repo"], name)
-
-
-def _renamed(db: DB, old: str, new: str) -> None:
-    """A repository was renamed or moved: everything stored under the old name follows it."""
-    # Remembered, because the log store still holds passes that name the old repository and
-    # every read stores them again. Earlier names that led to the old one now lead to the new.
-    names = {k: new if v.lower() == old.lower() else v for k, v in db.get("renames", {}).items()}
-    db.put("renames", {**names, old.lower(): new})
-    with db.tx() as c:
-        c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
-        c.execute(
-            "INSERT INTO put_backs SELECT ?, pr, n, decision_id, time FROM put_backs WHERE repo = ? "
-            "ON CONFLICT DO UPDATE SET time = excluded.time "
-            "WHERE julianday(excluded.time) > julianday(put_backs.time)",
-            (new, old),
-        )
-        c.execute("DELETE FROM put_backs WHERE repo = ?", (old,))
-        c.execute("UPDATE OR IGNORE settled SET repo = ? WHERE repo = ?", (new, old))
-        # Where both names hold the same delegation, the newer press is the one kept.
-        c.execute(
-            "DELETE FROM delegations WHERE repo = ? AND EXISTS (SELECT 1 FROM delegations d"
-            " WHERE d.repo = ? AND d.pr = delegations.pr AND d.key = delegations.key"
-            " AND d.time >= delegations.time)",
-            (old, new),
-        )
-        c.execute("UPDATE OR REPLACE delegations SET repo = ? WHERE repo = ?", (new, old))
-        c.execute(
-            "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
-            (old, new),
-        )
-        c.execute("UPDATE prs SET repo = ? WHERE repo = ?", (new, old))
-
-
 def _store(db: DB, p: dict, stamp: str) -> None:
     cols = ("title", "author", "url", "draft", "created", "updated")
     more = ("repo_id", "head_ref", "head_sha", "same_repo", "checks", "failing", "mergeable")
@@ -177,20 +178,77 @@ def _store(db: DB, p: dict, stamp: str) -> None:
     )
 
 
-def store_pass(db: DB, rec: dict) -> bool:
-    """One published pass; False when the record is not in the agreed shape."""
-    renames = db.get("renames", {})
+def store_pass(
+    db: DB, rec: dict, ownership: Ownership | None = None, deferred: set[str] | None = None
+) -> bool:
+    """Skip a malformed pass or one whose repository cannot yet be identified."""
     try:
         body = json.loads(rec["pass"])
-        if not all(is_number(a["pr"]) for a in body["actions"]):
+        if not all(
+            is_number(a["pr"]) and not str(a["repo"]).lower().startswith(UNAVAILABLE)
+            for a in body["actions"]
+        ):
             return False
         pass_id = str(rec.get("id") or rec["rec"])
+        saved = db.one("SELECT generation, unwatched FROM passes WHERE id = ?", pass_id)
+        report = body["report"]
+        lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
+        if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
+            return False
+        for item in lists[0] + lists[1]:  # the buttons under a need or a major
+            if item.get("pr") is not None and not is_number(item["pr"]):
+                return False
+            buttons = item.get("actions") or []
+            if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
+                return False
+        removed: set[str] = set()
+        if ownership and not saved:
+            # A first read needs confirmation even if only a nested button names a repo.
+            links = [link for i in lists[0] + lists[1] for link in i.get("actions") or []]
+            pending = ownership.pending(
+                {
+                    name
+                    for group in [body["actions"], *lists, links]
+                    for item in group
+                    for name in named_repos(item)
+                },
+                removed,
+            )
+            if pending:
+                if deferred is not None:
+                    deferred.update(pending)
+                return False
+        generation = (
+            saved["generation"]
+            if saved
+            else db.one("SELECT COALESCE(MAX(generation), 0) AS generation FROM reused_names")[
+                "generation"
+            ]
+        )
+        unwatched = saved["unwatched"] if saved else json.dumps(sorted(removed))
+        renames = pass_names(db, generation, unwatched)
+        # A mixed legacy name has no single destination. Each previously
+        # identified action follows its own pull across later renames.
+        bindings = {}
+        if saved and any(name.startswith(MIXED) for name in renames.values()):
+            bindings = {
+                (r["idx"], r["pr"]): r["repo"]
+                for r in db.all("SELECT idx, pr, repo FROM actions WHERE pass_id = ?", pass_id)
+            }
+
+        def address(index: int, action: dict) -> str:
+            repo = str(action["repo"])
+            target = renames.get(repo.lower(), repo)
+            if target.startswith(MIXED):
+                return bindings.get((index, action["pr"]), target)
+            return target
+
         actions = [
             (
                 pass_id,
                 n,
                 rec["_time"],
-                renames.get(str(a["repo"]).lower(), str(a["repo"])),
+                address(n, a),
                 a["pr"],
                 str(a["action"]),
                 str(a["why"]),
@@ -203,16 +261,6 @@ def store_pass(db: DB, rec: dict) -> bool:
             )
             for n, a in enumerate(body["actions"])
         ]
-        report = body["report"]
-        lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
-        if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
-            return False
-        for item in lists[0] + lists[1]:  # the buttons under a need or a major
-            if item.get("pr") is not None and not is_number(item["pr"]):
-                return False
-            buttons = item.get("actions") or []
-            if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
-                return False
         report = json.dumps(report)
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return False
@@ -221,7 +269,16 @@ def store_pass(db: DB, rec: dict) -> bool:
     with db.tx() as c:  # one pass is stored whole or not at all
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
-            found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done"]
+            c.executemany(
+                "INSERT OR IGNORE INTO unresolved_names VALUES (?)",
+                [(n,) for n in removed if ownership and n not in ownership.missing],
+            )
+            blocked = {UNAVAILABLE + n for n in removed}
+            found = [
+                (a, re.match(r"rec-(\d{1,3})\b", a[6]))
+                for a in actions
+                if a[5] == "done" and a[3] not in blocked
+            ]
             # Log pages can arrive newest first. Compare only loop passes.
             # A later manual mark can belong to another version of the section.
             c.executemany(
@@ -233,8 +290,8 @@ def store_pass(db: DB, rec: dict) -> bool:
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(
-            "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
-            (pass_id, rec["_time"], report),
+            "INSERT OR REPLACE INTO passes (id, time, report, generation, unwatched) VALUES (?, ?, ?, ?, ?)",
+            (pass_id, rec["_time"], report, generation, unwatched),
         )
         c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
         c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
@@ -278,7 +335,7 @@ def store_loop_runs(db: DB, records: list[dict]) -> int:
     return len(merged)
 
 
-def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
+def read_logs(db: DB, s: Settings, ownership: Ownership | None = None) -> tuple[int, bool]:
     if not s.logs_url:
         raise ValueError("no log store configured")
     # Back to the last good read, with overlap; the first read, or one after a long gap, takes
@@ -288,9 +345,12 @@ def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
     began = time.time()
     published = logs.passes(s.logs_url, s.loop, window)
     records = logs.loop_runs(s.logs_url, s.loop, window)
-    stored = [store_pass(db, r) for r in published]
+    deferred: set[str] = set()
+    stored = [store_pass(db, r, ownership, deferred) for r in published]
     count = sum(stored) + store_loop_runs(db, records)
-    db.put("logs_read_at", began)
+    # Only watched names whose identity could be confirmed on retry are deferred.
+    if not deferred:
+        db.put("logs_read_at", began)
     return count, not all(stored)
 
 
@@ -301,16 +361,43 @@ def read_lessons(db: DB, s: Settings) -> tuple[int, bool]:
     return 1, False
 
 
-def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
+def read_recommendations(
+    db: DB, s: Settings, ownership: Ownership | None = None
+) -> tuple[int, bool]:
     """Every account or none: one that failed would read as "nothing left to decide"."""
     items: list[dict] = []
     for owner in s.owners:
         if not s.token(owner):
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
+    # Issue search omits the repository ID. Verify each open decision's owner
+    # once. Historical items use the aliases we already have without polling.
+    ownership = ownership or Ownership(db, s)
+    issues: set[str] = set()
+    pulls: set[str] = set()
+    verified = []
+    for item in items:
+        if item["state"] == "open":
+            names = named_repos(item)
+            if item["kind"] == "issue":
+                # Reading an issue can follow a transfer outside the survey's
+                # accounts. A stale alias must not turn it into a local decision.
+                if any(name.split("/")[0] not in ownership.tokens for name in names):
+                    continue
+                issues.update(names)
+            else:
+                pulls.update(names)
+        verified.append(dict(item))
+    if ownership.pending(issues, decisions=True) or ownership.pending(pulls - issues):
+        raise ValueError("repository identity not confirmed")
     renames = db.get("renames", {})
-    items = [{**i, "repo": renames.get(i["repo"].lower(), i["repo"])} for i in items]
-    for i in items:
+    partial = len(verified) != len(items)
+    items = []
+    for i in verified:
+        resolve(i, renames)
+        if i["repo"].startswith(UNAVAILABLE):
+            continue
+        items.append(i)
         if i["kind"] == "pr":
             i["sources"] = recs.sources(i.get("body") or "", i["repo"])
         elif i["kind"] == "issue" and i["state"] == "open":
@@ -321,7 +408,7 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
             (json.dumps({"items": items, "read": runs.now()}),),
         )
         remember(c, items)
-    return len(items), False
+    return len(items), partial
 
 
 def run(db: DB, s: Settings, trigger: str = "schedule") -> int:
@@ -353,16 +440,17 @@ def _failed_before(db: DB, run_id: int) -> bool:
 
 def _run(db: DB, s: Settings, trigger: str) -> int:
     run_id, read = 0, False
-    jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
-        (f"github:{o}", lambda o=o: read_owner(db, s, o)) for o in s.owners  # type: ignore[misc]
-    ]
-    jobs.append(("loop records", lambda: read_logs(db, s)))
-    if s.lessons_repo:
-        jobs.append(("lessons", lambda: read_lessons(db, s)))
-    if s.recommend:
-        jobs.append(("recommendations", lambda: read_recommendations(db, s)))
     try:
         run_id = runs.start(db, trigger)
+        ownership = Ownership(db, s)
+        jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
+            (f"github:{o}", lambda o=o: read_owner(db, s, o, ownership)) for o in s.owners  # type: ignore[misc]
+        ]
+        jobs.append(("loop records", lambda: read_logs(db, s, ownership)))
+        if s.lessons_repo:
+            jobs.append(("lessons", lambda: read_lessons(db, s)))
+        if s.recommend:
+            jobs.append(("recommendations", lambda: read_recommendations(db, s, ownership)))
         for name, job in jobs:
             began = time.monotonic()
             try:

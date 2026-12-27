@@ -204,3 +204,39 @@ def test_the_sources_of_a_long_pull_request_text_are_read_quickly(monkeypatch):
     began = time.perf_counter()
     assert not recs.sources(got)
     assert time.perf_counter() - began < 10  # a fraction of a second, with room for a slow runner
+
+
+def test_open_pulls_skip_transferred_hits_before_the_account_reads_them(monkeypatch):
+    hits = [
+        {
+            "id": number,
+            "repository_url": f"https://api.github.com/repos/{repo}",
+            "number": number,
+            "title": "Review",
+            "user": {"login": "test"},
+            "html_url": f"https://github.com/{repo}/pull/{number}",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        for number, repo in enumerate(("acme-old/shop", "Acme/shop"), 1)
+    ]
+    page = paged("items", hits)
+    monkeypatch.setattr(github, "_get", lambda path, token, **params: page(params))
+    assert [p["repo"] for p in github.open_prs("acme", "x")] == ["Acme/shop"]
+
+
+def test_survey_search_result_outside_its_account_cannot_receive_the_token(monkeypatch):
+    hit = {
+        "id": 1,
+        "repository_url": "https://api.github.com/repos/outside/shop",
+        "number": 1,
+        "state": "open",
+    }
+
+    def get(path, token, **params):
+        assert path == "search/issues"
+        hits = [hit] if "is:issue" in params["q"] else []
+        return {"total_count": len(hits), "items": hits}
+
+    monkeypatch.setattr(github, "_get", get)
+    assert not github.marked("acme", "survey", "x")

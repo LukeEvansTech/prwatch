@@ -63,9 +63,9 @@ def move(db, head):
     db.run("UPDATE prs SET head_sha = ? WHERE number = 7", head)
 
 
-def forms(client, path):
-    """What each Delegate button on a page sends."""
-    whole = r'(?s)<form method="post" action="/delegate".*?</form>'
+def forms(client, path, action="/delegate"):
+    """What each button for an action on a page sends."""
+    whole = rf'(?s)<form method="post" action="{re.escape(action)}".*?</form>'
     field = r'<input type="hidden" name="(\w+)" value="([^"]*)">'
     return [
         {k: html.unescape(v) for k, v in re.findall(field, form)}

@@ -24,6 +24,7 @@ from .recs import (
     rec_target,
     recommendations,
 )
+from .repos import LINK, matches_owner, pass_names, repo_ids, resolve
 
 # What a read counts: every record it took in (pull requests, the loop's runs, lessons).
 ITEMS = ("record", "records")
@@ -77,11 +78,6 @@ def action_word(action: str) -> str:
 KEY = re.compile(r"[a-z0-9-]{1,80}")
 # What a press says it was shown: a commit, a decision_id or an entry_id.
 SHOWN = re.compile(r"[0-9a-f]{1,64}")
-# A link to a pull request or an issue, or to a page under it such as its checks.
-LINK = re.compile(
-    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d{1,7})"
-    r"(?:/[A-Za-z0-9/_-]*)?(?:[#?].*)?"
-)
 # The mail goes out before the pass is published, and the page waits for the sweep after that.
 NO_NEWSLETTER = "Newsletter not found. If its mail has just arrived, try again in 15 minutes."
 # The Delegate button's words, on the pages and the phone alike.
@@ -91,7 +87,7 @@ DELEGATED = "Delegated to the loop."
 NOT_HANDED = "That is not something the loop can be handed."
 NOT_LISTED = "That is not listed for the loop to take."
 STALE = "This has changed since it was shown. Reload it before delegating it."
-BODY = "Send an object with repo, pr and key, and nothing else but revision and entry_id."
+BODY = "Send an object with repo, pr and key, and nothing else but revision, entry_id and repo_id."
 
 
 def github_url(value: object) -> str:
@@ -178,7 +174,9 @@ def need_target(db: DB, item: dict, configured: bool) -> dict | None:
     t = target(item)
     if not t or (revision := _revision(db, t, configured)) is None:
         return None
-    return {**t, "revision": revision, "entry_id": entry_id(item)}
+    if item.get("_repo_id"):
+        t["repo_id"] = item["_repo_id"]
+    return {**t, "revision": revision, "entry_id": item.get("_entry_id") or entry_id(item)}
 
 
 def _revision(db: DB, t: dict, configured: bool) -> str | None:
@@ -217,7 +215,10 @@ def pr_target(row) -> dict | None:
     an open one only."""
     if not row or row["state"] != "open":
         return None
-    return {"repo": row["repo"], "pr": row["number"], "key": "pr", "revision": row["head_sha"]}
+    t = {"repo": row["repo"], "pr": row["number"], "key": "pr", "revision": row["head_sha"]}
+    if row["repo_id"]:
+        t["repo_id"] = row["repo_id"]
+    return t
 
 
 def button(t: dict | None, delegated: dict, replies: dict | None = None) -> dict | None:
@@ -300,6 +301,7 @@ def hand_over(
     phone: bool,
     revision: str | None = None,
     entry: str | None = None,
+    repo_id: int | None = None,
 ) -> str:
     """Check the lists and record a delegation without a sweep changing them in between.
     ``revision`` and ``entry`` are what the press was shown, None when it does not say: they
@@ -309,6 +311,8 @@ def hand_over(
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     with db.tx() as c:
         c.execute("BEGIN IMMEDIATE")
+        if not matches_owner(db, repo, repo_id):
+            raise refused(409, STALE)
         renames = db.get("renames", {})
         repo = renames.get(repo.lower(), repo)
         sends = delegable(db, s, renames).get((repo.lower(), number, key))
@@ -330,11 +334,36 @@ def hand_over(
     return now
 
 
+def read_report(db: DB, row) -> dict:
+    """Resolve the names as this pass meant them, leaving the published report intact."""
+    report = json.loads(row["report"])
+    names = pass_names(db, row["generation"], row["unwatched"])
+    needs = report.get("needs_you") or []
+    ids = repo_ids(db) if needs else {}
+    for need in needs:
+        # Check the original link against the original fields before changing either.
+        t = target(need)
+        need["_blocked"] = t is None
+        need["_entry_id"] = entry_id(need)
+        repo = t["repo"] if t else ""
+        need["_repo_id"] = ids.get(names.get(repo.lower(), repo).lower())
+    if names:
+        for group in ("needs_you", "majors", "handwritten"):
+            for item in report.get(group) or []:
+                resolve(item, names)
+                if group != "handwritten":
+                    for link in item.get("actions") or []:
+                        resolve(link, names)
+    return report
+
+
 def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
-    row = db.one("SELECT report, time FROM passes ORDER BY time DESC LIMIT 1")
+    row = db.one(
+        "SELECT report, time, generation, unwatched FROM passes ORDER BY time DESC LIMIT 1"
+    )
     if not row:
         return {}, ""
-    report = json.loads(row["report"])
+    report = read_report(db, row)
     needs = [n for n in report.get("needs_you") or [] if str(n.get("key")).startswith("rec")]
     if needs and configured:
         renames = db.get("renames", {})

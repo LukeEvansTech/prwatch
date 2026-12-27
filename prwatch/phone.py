@@ -35,6 +35,7 @@ from .recs import (
     source_words,
     whole_issue,
 )
+from .repos import repo_label
 from .views import (
     ACTED,
     ACTION_TONES,
@@ -60,6 +61,7 @@ from .views import (
     parse_time,
     pr_target,
     pull_page,
+    read_report,
     replies_for,
 )
 
@@ -99,7 +101,7 @@ def report_json(
         "needs_you": needs,
         "majors": [
             {
-                "repo": str(m.get("repo") or ""),
+                "repo": repo_label(m.get("repo")),
                 "pr": m.get("pr") if is_number(m.get("pr")) else None,
                 "url": github_url(m.get("url")) or None,
                 "package": str(m.get("package") or ""),
@@ -115,6 +117,15 @@ def report_json(
             for m in report.get("majors") or []
         ],
     }
+
+
+def _repo_id(body: dict, message: str) -> int | None:
+    if "repo_id" not in body:
+        return None
+    value = body["repo_id"]
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 2**63:
+        raise api.Problem(400, message)
+    return value
 
 
 def mount(app: FastAPI, db: DB, s: Settings) -> None:
@@ -196,7 +207,7 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             [
                 {
                     "time": api.iso(parse_time(a["time"])),
-                    "repo": a["repo"],
+                    "repo": repo_label(a["repo"]),
                     "pr": a["pr"],
                     "title": a["title"] or "",
                     "url": github_url(a["url"]) or None,
@@ -237,10 +248,12 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
 
     @app.get("/api/v1/newsletters/{pass_id}")
     def newsletter_json(pass_id: str) -> dict:
-        row = db.one("SELECT id, time, report FROM passes WHERE id = ?", pass_id)
+        row = db.one(
+            "SELECT id, time, report, generation, unwatched FROM passes WHERE id = ?", pass_id
+        )
         if not row:
             raise api.Problem(404, NO_NEWSLETTER)
-        report = json.loads(row["report"])
+        report = read_report(db, row)
         return {
             "id": row["id"],
             "day": str(report.get("date") or row["time"][:10]),
@@ -339,14 +352,24 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             raise api.Problem(400, BODY) from exc
         if (
             not isinstance(body, dict)
-            or set(body) - {"revision", "entry_id"} != {"repo", "pr", "key"}
-            or not all(isinstance(v, str) for k, v in body.items() if k != "pr")
+            or set(body) - {"revision", "entry_id", "repo_id"} != {"repo", "pr", "key"}
+            or not all(isinstance(v, str) for k, v in body.items() if k not in ("pr", "repo_id"))
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
         ):
             raise api.Problem(400, BODY)
         revision, entry = body.get("revision"), body.get("entry_id")
         repo, number, key = handed(body["repo"], str(body["pr"]), body["key"], revision, entry)
-        when = hand_over(db, s, repo, number, key, phone=True, revision=revision, entry=entry)
+        when = hand_over(
+            db,
+            s,
+            repo,
+            number,
+            key,
+            phone=True,
+            revision=revision,
+            entry=entry,
+            repo_id=_repo_id(body, BODY),
+        )
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
     @app.post("/api/v1/recommendations/done")
@@ -356,7 +379,12 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             body = json.loads(await request.body())
         except ValueError as exc:
             raise api.Problem(400, DONE_BODY) from exc
-        if not isinstance(body, dict) or set(body) != {"repo", "pr", "n", "decision_id"}:
+        if not isinstance(body, dict) or set(body) - {"repo_id"} != {
+            "repo",
+            "pr",
+            "n",
+            "decision_id",
+        }:
             raise api.Problem(400, DONE_BODY)
         if (
             not isinstance(body["decision_id"], str)
@@ -366,7 +394,13 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
         ):
             raise api.Problem(400, DONE_BODY)
         try:
-            app.state.settle(body["repo"], body["pr"], body["n"], body["decision_id"])
+            app.state.settle(
+                body["repo"],
+                body["pr"],
+                body["n"],
+                body["decision_id"],
+                repo_id=_repo_id(body, DONE_BODY),
+            )
         except HTTPException as exc:
             raise api.Problem(exc.status_code, exc.detail) from exc
         return {"message": MARKED}

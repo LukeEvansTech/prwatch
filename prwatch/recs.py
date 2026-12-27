@@ -12,7 +12,11 @@ from collections import Counter
 from fieldkit import pages
 from fieldkit.db import DB, fingerprint
 
+from .repos import repo_ids
+
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+REPLY_KEY = re.compile(r"(rec(?:-\d{1,3})?)\b")
+ACTION_REPLY = re.compile(REPLY_KEY.pattern + r"[\s:,.-]*(\S.*)", re.S)
 MAX_NUMBER = 9_999_999
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
@@ -26,7 +30,7 @@ DONE = "Done"
 PUT_BACK = "Put back"
 MARKED = "Marked done."
 NOT_A_DECISION = "That is not a decision listed now."
-DONE_BODY = "Send repo, pr, n and decision_id."
+DONE_BODY = "Send repo, pr, n, decision_id and the repo_id if shown."
 CHANGED = "This decision has changed. Reload it before marking it done or putting it back."
 REVIEW = "An earlier Done mark could not be verified. Review this decision."
 
@@ -169,6 +173,7 @@ def done_json(i: dict, d: dict) -> dict | None:
         return None
     return {
         "repo": i["repo"],
+        **({"repo_id": i["repo_id"]} if i.get("repo_id") else {}),
         "pr": i["number"],
         "n": d["n"],
         "decision_id": d["decision_id"],
@@ -205,7 +210,7 @@ def action_replies(db: DB) -> dict:
     for r in db.all(
         "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
     ):
-        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
+        m = ACTION_REPLY.match(r["why"])
         if m:
             out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
     return out
@@ -221,7 +226,10 @@ def rec_target(i: dict, d: dict | None = None) -> dict | None:
     else:
         text = i["title"].strip() + "\n" + i["body"].strip().replace("\r\n", "\n")
         key, revision = "rec", fingerprint(text)
-    return {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
+    t = {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
+    if i.get("repo_id"):
+        t["repo_id"] = i["repo_id"]
+    return t
 
 
 def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[str, int, str]]:
@@ -356,7 +364,9 @@ def recommendations(db: DB, configured: bool = True) -> dict:
         )
     }
     marked = []
+    ids = repo_ids(db) if waiting else {}
     for i in waiting:
+        i["repo_id"] = ids.get(i["repo"].lower())
         if "decisions" not in i:  # A survey saved before the first sweep on this version.
             i["decisions"] = [dict(d) for d in _read_issue(i["body"], i["repo"])]
         for d in i["decisions"]:

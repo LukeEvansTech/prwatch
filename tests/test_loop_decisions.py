@@ -33,6 +33,9 @@ def survey(tmp_path, monkeypatch):
         "body": BODY,
     }
     passes = []
+    monkeypatch.setattr(
+        sweep.github, "repository", lambda repo, token: {"repo": repo, "repo_id": 1}
+    )
     monkeypatch.setattr(sweep.github, "marked", lambda *a: [item])
     monkeypatch.setattr(sweep.github, "open_prs", lambda *a: [])
     monkeypatch.setattr(sweep.logs, "passes", lambda *a: passes)
@@ -219,7 +222,8 @@ def test_ambiguous_survey_withdraws_delegation_even_if_a_report_repeats_it(surve
     assert client.get("/delegations").json() == []
     assert client.post("/delegate", data=form).status_code == 404
     db.run(
-        "INSERT INTO passes VALUES ('again', '2026-01-03', ?)", json.dumps({"needs_you": [form]})
+        "INSERT INTO passes (id, time, report) VALUES ('again', '2026-01-03', ?)",
+        json.dumps({"needs_you": [form]}),
     )
     assert client.post("/api/v1/delegate", json=form).status_code == 404
     assert client.post("/delegate", data=form).status_code == 404
@@ -265,7 +269,10 @@ def test_old_report_cannot_delegate_ambiguous_section_after_restart(survey, name
     sweep.read_recommendations(db, s)
     form = {"repo": "acme/shop" if named else "", "pr": 5 if named else 0, "key": "rec-5-2"}
     need = {**form, "repo": "acme/shop", "title": "Already declined"}
-    db.run("INSERT INTO passes VALUES ('r', '2026-01-03', ?)", json.dumps({"needs_you": [need]}))
+    db.run(
+        "INSERT INTO passes (id, time, report) VALUES ('r', '2026-01-03', ?)",
+        json.dumps({"needs_you": [need]}),
+    )
     insert = "INSERT INTO delegations (repo, pr, key, time) VALUES (?, ?, ?, '2099-01-01')"
     db.run(insert, *form.values())
     db.run(insert, "acme/shop", 5, "rec-2")
@@ -346,8 +353,11 @@ def test_renamed_survey_keeps_withdrawal_and_removes_obsolete_delegation(survey,
         "last_seen) VALUES ('acme/shop', 1, 'test', 'me', '', '', '', 'open', '', '')"
     )
     monkeypatch.setattr(
-        sweep.github, "pull", lambda *a: {"repo": "acme/store", "state": "open", "head_sha": "1"}
+        sweep.github,
+        "pull",
+        lambda *a: {"repo": "acme/store", "repo_id": 1, "state": "open", "head_sha": "1"},
     )
+    monkeypatch.setattr(sweep.github, "repository", lambda *_: {"repo": "acme/store", "repo_id": 1})
     sweep.read_owner(db, s, "acme")
     item["body"] = BODY.replace("## 1.", "## 2.")
     sweep.read_recommendations(db, s)
@@ -374,7 +384,10 @@ def test_whole_issue_report_keys_respect_repo_and_disabled_survey(survey, monkey
     s, db, _, _ = survey
     sweep.read_recommendations(db, s)
     needs = [{"repo": "acme/shop", "pr": 5, "key": "rec-5"}, {"repo": "acme/other", "key": "rec-5"}]
-    db.run("INSERT INTO passes VALUES ('r','2026-01-03',?)", json.dumps({"needs_you": needs}))
+    db.run(
+        "INSERT INTO passes (id, time, report) VALUES ('r','2026-01-03',?)",
+        json.dumps({"needs_you": needs}),
+    )
     db.run(
         "INSERT INTO delegations (repo, pr, key, time)"
         " VALUES ('acme/shop', 5, 'rec-5', '2099-01-01')"

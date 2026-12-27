@@ -1,5 +1,9 @@
 {% extends "base.html" %}{% import "_macros.html" as m %}
 {% import "fieldkit_page.html" as fkp %}
+{% macro pull_link(repo, number) -%}
+  {% set label = repo | repo_label %}
+  {% if label == repo %}<a href="/pr/{{ repo }}/{{ number }}">{{ repo }}#{{ number }}</a>{% else %}{{ label }} #{{ number }}{% endif %}
+{%- endmacro %}
 {% block title %}History{% endblock %}
 {% block main %}
 {{ fkp.page_head("History", level=1) }}
@@ -11,7 +15,7 @@
 <div class="stack" id="results">
 {{ fkp.filter_links("/history", request.query_params, "did", actions,
   f["did"], "Everything", "n") }}
-{% if f["repo"] or f["package"] %}<p>Showing {{ f["repo"] or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
+{% if f["repo"] or f["package"] %}<p>Showing {{ (f["repo"] | repo_label) or f["package"] }}. <a href="/history">Show everything</a></p>{% endif %}
 <section class="panel">
   {{ fkp.panel_head("What the loop did") }}
   {% if acts %}
@@ -22,7 +26,7 @@
         {% for a in acts %}
         <tr>
           <td data-label="When">{{ fkp.when(a["time"]) }}</td>
-          <td><a href="/pr/{{ a['repo'] }}/{{ a['pr'] }}">{{ a["repo"] }}#{{ a["pr"] }}</a><br /><span class="muted">{{ a["title"] or "" }}</span></td>
+          <td>{{ pull_link(a["repo"], a["pr"]) }}<br /><span class="muted">{{ a["title"] or "" }}</span></td>
           <td data-label="Done">{{ m.action(a["action"]) }}</td>
           <td data-label="Why">{{ a["why"] }}{% if a["deploy"] %}<br /><span class="muted">Deploy: {{ a["deploy"] }}</span>{% endif %}</td>
           <td data-label="Bump">{% if a["package"] %}<a href="/history?package={{ a['package'] | urlencode }}">{{ a["package"] }}</a> <span class="num">{{ a["from_v"] }} → {{ a["to_v"] }}</span>{% endif %}</td>
@@ -51,7 +55,7 @@
       <tbody>
         {% for p in ended %}
         <tr>
-          <td><a href="/pr/{{ p['repo'] }}/{{ p['number'] }}">{{ p["repo"] }}#{{ p["number"] }}</a><br /><span class="muted">{{ p["title"] }}</span></td>
+          <td>{{ pull_link(p["repo"], p["number"]) }}<br /><span class="muted">{{ p["title"] }}</span></td>
           <td data-label="Ended">{{ m.state(p["state"]) }}</td>
           <td class="num" data-label="When">{{ fkp.when(p["closed_at"], relative=True) }}</td>
           <td data-label="By">{{ p["merged_by"] }}</td>

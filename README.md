@@ -21,8 +21,11 @@ of a survey issue without sections. `entry_id` covers the title, reason, main li
 labels, destinations, primary flags, command and optional plan fingerprint (`plan_id`) of
 a **Needs you** entry. Button order does not matter. A report press with an entry ID
 appears in the feed while its entry matches the same item, with a plan fingerprint when
-present. Review and press again after an entry ID changes. If a press returns 409, reload
-the page first.
+present. When GitHub has identified the repository, the Delegate, Done and Put back buttons
+also send its numeric `repo_id`. Echo it on phone requests so actions stay with the
+original repository. Older clients can still delegate under names that have never
+been reused. For a reused name, use the current web form or a phone that sends the ID.
+Review and press again after an entry ID changes. If a press returns 409, reload the page first.
 
 ## Pages
 
