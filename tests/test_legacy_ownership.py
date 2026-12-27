@@ -234,6 +234,44 @@ def test_conflicting_locations_withhold_existing_work_until_confirmed(watched, o
     assert actions(db) == {"first": STORE}
 
 
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_mixed_name_withholds_old_delegations_before_confirmation(
+    watched, monkeypatch, alias, upgrade
+):
+    s, db, state = watched
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET state='closed'")
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,9,'other owner','closed',2,'test','','','','','')",
+        SHOP,
+    )
+    if alias:
+        db.put("renames", {MARKET: SHOP})
+    db.run(
+        "INSERT INTO delegations(repo,pr,key,time) VALUES (?,1,'pr',datetime('now')), "
+        "(?,7,'pr',datetime('now'))",
+        SHOP.upper(),
+        STORE,
+    )
+    if upgrade:
+        db.run("ALTER TABLE passes DROP COLUMN generation")
+        db = open_db(db.path)
+    client = TestClient(create_app(s, db))
+    assert [r["repo"] for r in client.get("/delegations").json()] == [STORE]
+
+    def timeout(*_):
+        raise TimeoutError("temporary failure")
+
+    state.update(open=[], passes=[])
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", timeout)
+        sweep.run(db, s)
+    assert [r["repo"] for r in client.get("/delegations").json()] == [STORE]
+    assert db.one("SELECT revision FROM delegations WHERE repo=?", SHOP)["revision"] == ""
+
+
 @pytest.mark.parametrize("destination", [SHOP, MARKET])
 def test_mixed_history_follows_known_pull_ids_but_detaches_unidentified_decisions(
     watched, destination

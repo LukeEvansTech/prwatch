@@ -154,9 +154,14 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     def delegations() -> list:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
+        # The loop can read an imported press before the first sweep, or
+        # after a timeout. Withhold it while two owners still share a name.
         return db.all(
-            "SELECT * FROM delegations WHERE time > ? "
-            "AND repo NOT IN (SELECT repo FROM unresolved_names) AND repo NOT LIKE ? ORDER BY time",
+            "WITH recent AS (SELECT * FROM delegations WHERE time > ? "
+            "AND repo NOT IN (SELECT repo FROM unresolved_names) AND repo NOT LIKE ?) "
+            "SELECT * FROM recent WHERE repo NOT IN ("
+            "SELECT repo FROM prs WHERE repo IN (SELECT repo FROM recent) "
+            "GROUP BY repo HAVING MIN(repo_id) != MAX(repo_id)) ORDER BY time",
             since.replace(microsecond=0).isoformat(),
             UNAVAILABLE + "%",
         )
