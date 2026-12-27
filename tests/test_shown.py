@@ -196,6 +196,56 @@ def test_a_needs_you_entry_about_a_section_sends_that_sections_revision(made):
     assert client.post("/delegate", data=form).status_code == 409
 
 
+@pytest.mark.parametrize("body", [SURVEY.split("## 2.")[0], SURVEY.replace("## 2.", "## 3."), ""])
+def test_a_report_lists_only_current_sections(made, body):
+    client, db = made
+    report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "t", "why": "w"})
+    [form] = forms(client, "/")
+    survey(db, body)
+    assert not forms(client, "/")
+    assert client.get("/api/v1/needs").json()["needs_you"][0]["delegate"] is None
+    assert client.post("/delegate", data=form).status_code == 404
+    assert not stored(db)
+
+
+def test_a_report_offers_only_pending_decisions(made):
+    client, db = made
+    report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "t", "why": "w"})
+    [form] = forms(client, "/")
+    target = {"repo": "acme/shop", "pr": 5, "key": "rec-2"}
+    done = {"repo": "acme/shop", "pr": 5, "n": 2, "decision_id": form["revision"]}
+    assert client.post("/api/v1/recommendations/done", json=done).status_code == 200
+    assert not forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 404
+    assert client.post("/api/v1/delegate", json=target).status_code == 404
+    assert not stored(db)
+    assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 303
+    assert forms(client, "/") == [form]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_report_with_a_pull_link_uses_the_pull_requests_head(made, tracked):
+    client, db = made
+    report(db, plan(key="rec-5"))
+    [form] = forms(client, "/")
+    assert form["revision"] == HEAD
+    if tracked:
+        move(db, "")
+    else:
+        db.run("DELETE FROM prs WHERE number = 7")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert stored(db) == [("acme/shop", 7, "rec-5", HEAD, form["entry_id"])]
+
+
+def test_a_section_revision_needs_a_current_match(made):
+    client, db = made
+    report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "t", "why": "w"})
+    [form] = forms(client, "/")
+    db.put("recommendations", {"items": []})
+    assert client.post("/delegate", data=form).status_code == 409
+    assert not stored(db)
+
+
 def test_an_issue_with_no_sections_has_no_revision_and_is_still_handed_over(made):
     client, db = made
     survey(db, "Just words.")

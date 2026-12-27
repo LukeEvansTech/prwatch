@@ -168,10 +168,12 @@ def need_target(db: DB, item: dict, configured: bool) -> dict | None:
     """``target`` with what the page shows of the entry: the stored revision of what it is about
     (a pull request's head commit, a survey section's decision_id, or "") and its entry_id."""
     t = target(item)
-    return t and {**t, "revision": _revision(db, t, configured), "entry_id": entry_id(item)}
+    if not t or (revision := _revision(db, t, configured)) is None:
+        return None
+    return {**t, "revision": revision, "entry_id": entry_id(item)}
 
 
-def _revision(db: DB, t: dict, configured: bool) -> str:
+def _revision(db: DB, t: dict, configured: bool) -> str | None:
     if not t["repo"]:
         return ""
     renames = db.get("renames", {})
@@ -182,10 +184,23 @@ def _revision(db: DB, t: dict, configured: bool) -> str:
     repo, number, _ = address(t)
     if row := db.one("SELECT head_sha FROM prs WHERE repo = ? AND number = ?", repo, number):
         return row["head_sha"]
-    for i in recommendations(db, configured)["waiting"]:
+    if not re.fullmatch(r"rec-\d{1,3}", t["key"]):
+        return ""
+    survey = recommendations(db, configured)
+    for i in survey["waiting"] + survey["done"]:
+        if i["kind"] != "issue" or i["number"] != number:
+            continue
+        if renames.get(i["repo"].lower(), i["repo"]).lower() != repo:
+            continue
+        if i["state"] != "open":
+            return None
         for d in i["decisions"]:
+            if d["done"]:
+                continue
             if (section := rec_target(i, d)) and address(section) == address(t):
                 return section["revision"]
+        # Only a pending section of this issue can be handed over.
+        return None
     return ""
 
 
@@ -242,20 +257,27 @@ def handed(repo: str, number: str, key: str, *shown: str | None) -> tuple[str, i
 
 def delegable(db: DB, s: Settings, renames: dict) -> dict[tuple[str, int, str], list]:
     """Every item listed now, with the (revision, entry_id) each of its buttons sends.
-    A report cannot reinstate a delegation the current survey has withdrawn."""
+    None for the revision means there is no comparison. A report section with no
+    matching survey instead requires an empty revision."""
 
     def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
         return renames.get(repo.lower(), repo).lower(), number, key
 
     report, _ = latest_report(db, bool(s.recommend))
-    found = [need_target(db, n, bool(s.recommend)) for n in report.get("needs_you") or []]
+    found: list[dict | None] = []
+    for n in report.get("needs_you") or []:
+        if t := need_target(db, n, bool(s.recommend)):
+            # A pull link keeps the report key. An issue section gets the section key.
+            t["section"] = t["key"].startswith("rec-") and t["key"] != n.get("key")
+            found.append(t)
     found += [pr_target(r) for r in open_prs(db)]
     for i in recommendations(db, bool(s.recommend))["waiting"]:
         found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
     listed: dict[tuple[str, int, str], list] = {}
     for t in found:
         if t:
-            sends = (t["revision"], t.get("entry_id", ""))
+            stored = t["revision"] if t.get("section") else t["revision"] or None
+            sends = (stored, t.get("entry_id", ""))
             listed.setdefault(address(t["repo"], t["pr"], t["key"]), []).append(sends)
     return listed
 
@@ -274,7 +296,7 @@ def hand_over(
     """Check the lists and record a delegation without a sweep changing them in between.
     ``revision`` and ``entry`` are what the press was shown, None when it does not say: they
     have to be what one of the item's buttons sends now. With no revision stored there is none
-    to compare, so the press is taken and keeps the one it sent."""
+    to compare for a pull request. A supplied section revision needs a current match."""
     refused = api.Problem if phone else HTTPException
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     with db.tx() as c:
@@ -285,7 +307,7 @@ def hand_over(
         if not sends and (phone or re.fullmatch(r"pr|rec(?:-\d{1,7})?(?:-\d{1,3})?", key)):
             raise refused(404, NOT_LISTED)
         if not any(
-            (revision is None or not stored or revision == stored)
+            (revision is None or stored is None or revision == stored)
             and (entry is None or entry == shown)
             for stored, shown in sends or [("", "")]
         ):
