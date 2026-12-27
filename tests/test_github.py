@@ -204,3 +204,20 @@ def test_the_sources_of_a_long_pull_request_text_are_read_quickly(monkeypatch):
     began = time.perf_counter()
     assert not recs.sources(got)
     assert time.perf_counter() - began < 10  # a fraction of a second, with room for a slow runner
+
+
+def test_survey_search_result_outside_its_account_cannot_receive_the_token(monkeypatch):
+    hit = {
+        "id": 1,
+        "repository_url": "https://api.github.com/repos/outside/shop",
+        "number": 1,
+        "state": "open",
+    }
+
+    def get(path, token, **params):
+        assert path == "search/issues"
+        hits = [hit] if "is:issue" in params["q"] else []
+        return {"total_count": len(hits), "items": hits}
+
+    monkeypatch.setattr(github, "_get", get)
+    assert not github.marked("acme", "survey", "x")

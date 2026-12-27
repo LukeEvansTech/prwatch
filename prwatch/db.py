@@ -126,7 +126,7 @@ def migrate(c: sqlite3.Connection) -> None:
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
     add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
-    # Old names that had no watched account to confirm their ownership on this pass.
+    # Old names the account could not confirm when this pass was first read.
     add_column(c, "passes", "unwatched", "TEXT NOT NULL DEFAULT '[]'")
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.

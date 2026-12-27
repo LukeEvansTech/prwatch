@@ -105,6 +105,10 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
                 # The search index can lag by several revisions. Never bind a
                 # number-only completion to the text of an intermediate edit.
                 repo = hit["repository_url"].split("/repos/", 1)[1]
+                # Search can lag a transfer. Only the destination account's
+                # own survey may read this issue at its new name.
+                if repo.split("/", 1)[0].lower() != owner.lower():
+                    continue
                 i = _get(f"repos/{repo}/issues/{int(hit['number'])}", token)
                 if not any(label["name"].lower() == mark.lower() for label in i["labels"]):
                     continue

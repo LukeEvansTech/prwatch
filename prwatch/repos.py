@@ -20,8 +20,8 @@ def pass_names(db: DB, generation: int, unwatched: str) -> dict[str, str]:
         generation,
     ):
         names[row["name"].lower()] = row["repo"]
-    # A removed account may already have given up its name. Never credit work
-    # first seen in that gap to the former owner, even on a replay after rewatching.
+    # An inaccessible name may have been reused. Work first seen in that gap
+    # stays detached even after restoring access to the original repository.
     names.update((name, UNAVAILABLE + name) for name in json.loads(unwatched))
     return names
 

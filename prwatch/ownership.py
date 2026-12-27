@@ -49,6 +49,7 @@ class Ownership:
             db.put("renames", self.aliases)
         self.known = {k: v for k, v in repo_ids(db).items() if k not in self.aliases}
         self.checked: set[str] = set()
+        self.locations: dict[int, str] = {}
         self.missing: set[str] = set()
         self.failed: set[str] = set()
 
@@ -76,6 +77,10 @@ class Ownership:
             if decisions or known or name in self.failed or parked:
                 if not self.check(name) or (decisions and name in self.missing):
                     pending.add(name)
+                elif known and name in self.missing and unwatched is not None:
+                    # The previous owner may still be reachable elsewhere. Only
+                    # its earlier records can follow that ID, never a fresh action.
+                    unwatched.add(name)
         return pending
 
     def _token(self, name: str) -> str:
@@ -123,7 +128,13 @@ class Ownership:
         # 404 gives no reason to detach its history unless an old alias leads here.
         if identity is None and not any(v.lower() == name for v in self.aliases.values()):
             return
-        destination = f"{UNAVAILABLE}{identity or uuid.uuid4().hex}"
+        if identity is not None:
+            destination = self._locate(name, identity)
+            if not destination.startswith(UNAVAILABLE):
+                self._confirm(name, destination, identity)
+                return
+        else:
+            destination = f"{UNAVAILABLE}{uuid.uuid4().hex}"
         aliases = {k: destination if v.lower() == name else v for k, v in self.aliases.items()}
         aliases[name] = destination
         with self.db.tx() as c:
@@ -138,6 +149,11 @@ class Ownership:
 
     def _confirm(self, name: str, repo: str, repo_id: int) -> None:
         """Follow an observed redirect, or retire an alias whose name has been reused."""
+        # A failed pull may be followed by a direct repository read. A stale
+        # answer cannot move an ID already read at another name in this sweep.
+        reported = repo.lower()
+        if self.locations.get(repo_id, reported) != reported:
+            raise ValueError("conflicting repository locations in one sweep")
         # A transfer outside the watched accounts stays at its readable old spelling.
         # Still compare IDs so a replacement that transferred too cannot inherit work.
         if not self.tokens.get(repo.split("/")[0].lower()):
@@ -226,6 +242,7 @@ class Ownership:
             self.known.pop(key, None)
         self.known.update((v.lower(), k) for k, v in locations.items())
         self.aliases = aliases
+        self.locations[repo_id] = reported
 
     def _locate(self, name: str, identity: int) -> str:
         """An inaccessible ID keeps its history but has no actionable GitHub name."""

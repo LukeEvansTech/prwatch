@@ -67,7 +67,7 @@ def read_owner(
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
             if "repo_id" not in p and (name in ownership.aliases or name in ownership.known):
-                ownership.failed.add(name)
+                # The repository endpoint may still identify the owner for other reads.
                 # A search hit alone cannot tell a redirect from a different repository.
                 # Do not copy its title over a known pull or keep yesterday's green checks.
                 db.run(
@@ -243,7 +243,8 @@ def store_pass(
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
             c.executemany(
-                "INSERT OR IGNORE INTO unresolved_names VALUES (?)", [(n,) for n in removed]
+                "INSERT OR IGNORE INTO unresolved_names VALUES (?)",
+                [(n,) for n in removed if ownership and n not in ownership.missing],
             )
             blocked = {UNAVAILABLE + n for n in removed}
             found = [
@@ -347,14 +348,24 @@ def read_recommendations(
     ownership = ownership or Ownership(db, s)
     issues: set[str] = set()
     pulls: set[str] = set()
+    verified = []
     for item in items:
         if item["state"] == "open":
-            names = issues if item["kind"] == "issue" else pulls
-            names.update(named_repos(item))
+            names = named_repos(item)
+            if item["kind"] == "issue":
+                # Reading an issue can follow a transfer outside the survey's
+                # accounts. A stale alias must not turn it into a local decision.
+                if any(name.split("/")[0] not in ownership.tokens for name in names):
+                    continue
+                issues.update(names)
+            else:
+                pulls.update(names)
+        verified.append(dict(item))
     if ownership.pending(issues, decisions=True) or ownership.pending(pulls - issues):
         raise ValueError("repository identity not confirmed")
     renames = db.get("renames", {})
-    items = [dict(i) for i in items]
+    partial = len(verified) != len(items)
+    items = verified
     for i in items:
         resolve(i, renames)
         if i["kind"] == "pr":
@@ -367,7 +378,7 @@ def read_recommendations(
             (json.dumps({"items": items, "read": runs.now()}),),
         )
         remember(c, items)
-    return len(items), False
+    return len(items), partial
 
 
 def run(db: DB, s: Settings, trigger: str = "schedule") -> int:

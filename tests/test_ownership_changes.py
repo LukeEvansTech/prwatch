@@ -391,7 +391,7 @@ def test_transfer_or_deletion_keeps_other_work_in_the_same_pass(watched, monkeyp
     names = [
         r["repo"] for r in db.all("SELECT repo FROM actions WHERE pass_id='both' ORDER BY idx")
     ]
-    assert names == ["@unavailable/1" if missing else SHOP, MARKET]
+    assert names == ["@unavailable/" + SHOP if missing else SHOP, MARKET]
     assert db.get("logs_read_at", 0) > 0
 
 
@@ -749,3 +749,116 @@ def test_closed_survey_history_does_not_poll_or_block_an_open_decision(renamed, 
             STORE,
             "acme/old",
         ]
+
+
+@pytest.mark.parametrize("history", ["alias", "moved", "missing"])
+def test_inaccessible_name_does_not_credit_a_new_pass_to_a_former_owner(
+    watched, monkeypatch, history
+):
+    s, db, state = watched
+    state.update(open=[], ended={1: "closed"})
+    if history == "alias":
+        state["names"] = {SHOP: (STORE, 1), STORE: (STORE, 1)}
+    sweep.run(db, s)
+    state["names"] = {STORE: (STORE, 1)}
+    missing = {"repo": SHOP, "pr": 5, "action": "done", "why": "rec-1 done"}
+    need = {"url": f"https://github.com/{SHOP}/pull/5", "key": "plan", "title": "Check"}
+    fresh = record("fresh", [missing], {"needs_you": [need]})
+    state["passes"].append({**fresh, "_time": "2026-01-04T12:00:00Z"})
+    metadata = sweep.github.repository
+
+    def unavailable(repo, token):
+        assert token == s.token("acme")
+        if repo == SHOP or (repo == 1 and history == "missing"):
+            raise inaccessible(404)
+        return metadata(repo, token)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.github, "repository", unavailable)
+        sweep.run(db, s)
+        former = "@unavailable/1" if history == "missing" else STORE
+        assert actions(db) == {"first": former, "fresh": "@unavailable/" + SHOP}
+        assert not db.one("SELECT * FROM settled")
+        [shown] = views.latest_report(db)[0]["needs_you"]
+        assert not shown["url"] and views.target(shown) is None
+    # The original owner's return can only restore its own verified work.
+    state["names"][SHOP] = (SHOP, 2)
+    state["open"] = [
+        {**found(1), "repo": STORE, "url": f"https://github.com/{STORE}/pull/1"},
+        found(1),
+    ]
+    state["ended"].clear()
+    state["passes"].append(published("later", "05"))
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "fresh": "@unavailable/" + SHOP, "later": SHOP}
+    assert not db.one("SELECT * FROM settled")
+    [old] = views.read_report(db, db.one("SELECT * FROM passes WHERE id='fresh'"))["needs_you"]
+    assert not old["url"] and views.target(old) is None
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_failed_pull_can_still_confirm_one_repo_for_the_pass_and_survey(
+    watched, monkeypatch, confirmed
+):
+    s, db, state = watched
+    state["ended"][1] = "error"
+    state["passes"].append(
+        record(
+            "mixed",
+            [
+                {"repo": repo, "pr": 3, "action": "fixed", "why": "updated"}
+                for repo in (SHOP, MARKET)
+            ],
+        )
+    )
+    state["survey"] = [marked_item("issue", 5, "open", BODY)]
+    calls = []
+
+    def lookup(repo, token):
+        calls.append(repo)
+        assert token == s.token("acme")
+        if not confirmed:
+            raise TimeoutError("lookup failed")
+        return {"repo": SHOP, "repo_id": 1}
+
+    monkeypatch.setattr(sweep.github, "repository", lookup)
+    db.put("logs_read_at", 0)
+    run = sweep.run(db, s)
+    assert calls == [SHOP]
+    assert db.one("SELECT partial FROM run_sources WHERE run_id=? AND name='github:acme'", run)[
+        "partial"
+    ]
+    assert db.one("SELECT checks FROM prs")["checks"] == ""
+    assert bool(db.get("logs_read_at", 0)) == confirmed
+    assert bool(db.get("recommendations", {})["items"]) == confirmed
+    assert {r["repo"] for r in db.all("SELECT * FROM actions WHERE pass_id='mixed'")} == (
+        {SHOP, MARKET} if confirmed else set()
+    )
+
+
+@pytest.mark.parametrize("old_alias", [False, True])
+def test_transferred_issue_cannot_supply_an_unwatched_decision(watched, monkeypatch, old_alias):
+    s, db, state = watched
+    outside = "outside/old"
+    if old_alias:
+        db.put("renames", {outside: SHOP})
+    issue = marked_item("issue", 5, "open", BODY)
+    state["survey"] = [
+        {**issue, "repo": outside, "url": f"https://github.com/{outside}/issues/5"},
+        marked_item("issue", 6, "open", BODY),
+    ]
+
+    def no_lookup(*_):
+        pytest.fail("do not look up an unwatched issue or re-read a confirmed owner")
+
+    monkeypatch.setattr(sweep.github, "repository", no_lookup)
+    run = sweep.run(db, s)
+    assert db.one("SELECT partial FROM run_sources WHERE run_id=? AND name='recommendations'", run)[
+        "partial"
+    ]
+    assert [item["number"] for item in db.get("recommendations", {})["items"]] == [6]
+    client = TestClient(create_app(s, db))
+    assert {c["id"] for c in client.get("/api/v1/recommendations").json()["decisions"]} == {
+        f"{SHOP}/6/1",
+        f"{SHOP}/6/2",
+    }
