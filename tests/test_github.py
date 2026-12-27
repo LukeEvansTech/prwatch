@@ -60,6 +60,64 @@ def test_a_failure_after_the_first_hundred_checks_counts(monkeypatch, last):
     assert github.checks("acme/shop", "abc", "x") == ("red", "late")
 
 
+@pytest.mark.parametrize("key", ["check_runs", "workflow_runs", "statuses"])
+def test_a_new_failure_at_the_front_restarts_the_read(monkeypatch, key):
+    if key == "statuses":
+        passed = {"context": "lint", "state": "success"}
+        failure = {"id": 101, "context": "new", "state": "failure"}
+    else:
+        passed = {"name": "ci", "status": "completed", "conclusion": "success"}
+        failure = {"id": 101, "name": "new", "status": "completed", "conclusion": "failure"}
+    rows = [{"id": n, **passed} for n in range(101)]
+    pages = []
+
+    def get(path, token, **params):
+        if path.endswith("/check-runs"):
+            if key == "workflow_runs":
+                error = net.StatusError("GET api.github.com: HTTP 403")
+                error.status = 403
+                raise error
+            if key == "statuses":
+                return {"total_count": 0, "check_runs": []}
+        if path.endswith("/status") and key != "statuses":
+            return {"total_count": 0, "statuses": []}
+        pages.append(params["page"])
+        if len(pages) == 2:
+            rows.insert(0, failure)  # page two now repeats the last check from page one
+        return paged(key, rows)(params)
+
+    monkeypatch.setattr(github, "_get", get)
+    assert github.checks("acme/shop", "abc", "x") == ("red", "new")
+    assert pages == [1, 2, 1, 2]
+
+
+@pytest.mark.parametrize("change", ["duplicate", "changed_total", "extra"])
+def test_unstable_checks_are_a_failed_read_after_one_retry(monkeypatch, change):
+    rows = [
+        {"id": n, "name": "ci", "status": "completed", "conclusion": "success"} for n in range(102)
+    ]
+    pages = []
+
+    def get(path, token, **params):
+        if path.endswith("/status"):
+            return {"total_count": 0, "statuses": []}
+        pages.append(params["page"])
+        assert len(pages) <= 4  # continuing churn must not keep a sweep running
+        answer = paged("check_runs", rows)(params)
+        if change == "duplicate" and params["page"] == 2:
+            answer["check_runs"][0] = rows[99]
+        if change == "changed_total" and params["page"] == 1:
+            answer["total_count"] = 103
+        if change == "extra":
+            answer["total_count"] = 101
+        return answer
+
+    monkeypatch.setattr(github, "_get", get)
+    with pytest.raises(ValueError, match="check_runs"):
+        github.checks("acme/shop", "abc", "x")
+    assert pages == [1, 2, 1, 2]
+
+
 def test_a_survey_older_than_the_newest_hundred_is_read_and_each_entry_once(monkeypatch):
     hits = [
         {
