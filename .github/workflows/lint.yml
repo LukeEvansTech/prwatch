@@ -16,6 +16,6 @@ jobs:
       contents: read
       statuses: write
       pull-requests: write
-    uses: LukeEvansTech/shared-workflows/.github/workflows/super-linter.yml@ef4127089d30832c47c25c59ee3323e45a8df39f # v1
+    uses: LukeEvansTech/shared-workflows/.github/workflows/super-linter.yml@a10802e2ff81c6334c55b748576e88aa5dadb861 # v1
     with:
       soft-launch: false
