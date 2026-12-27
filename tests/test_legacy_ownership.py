@@ -4,9 +4,11 @@ import pytest
 import test_ownership_changes
 from fastapi.testclient import TestClient
 from prwatch import sweep
+from prwatch.db import open_db
 from prwatch.web import create_app
-from test_app import found, record
+from test_app import BODY, found, marked_item, record
 from test_ownership_changes import MARKET, SHOP, STORE, actions, inaccessible, published
+from test_shown import forms
 
 env = test_ownership_changes.env
 watched = test_ownership_changes.watched
@@ -61,6 +63,7 @@ def test_rejected_identity_clears_checks_on_a_legacy_alias_pull(renamed, monkeyp
 
     monkeypatch.setattr(sweep.github, "repository", unavailable)
     sweep.run(db, s)
+    assert db.one("SELECT 1 FROM unresolved_names WHERE repo=?", SHOP)
     assert tuple(db.one("SELECT title, checks, failing FROM prs WHERE number=9")) == (
         "saved",
         "",
@@ -135,12 +138,24 @@ def test_mixed_legacy_name_without_an_alias_does_not_block_incoming_pulls(
         assert rows[next_owner]["first_seen"] == "arriving"
         assert rows[next_owner]["state"] == "open"
         assert rows[2]["first_seen"] == "second" and rows[2]["repo"] != destination
-        assert actions(db)["new"] == destination
+        assert actions(db) == {
+            "first": destination if next_owner == 1 else "@unavailable/1",
+            "new": destination,
+        }
+        db = open_db(db.path)
     state["names"][MARKET] = (MARKET, 2)
     state["open"].append({**found(9), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/9"})
     sweep.run(db, s)
     assert tuple(db.one("SELECT repo, first_seen FROM prs WHERE repo_id=2")) == (MARKET, "second")
     assert db.one("SELECT first_seen FROM prs WHERE number=1")["first_seen"] == "first"
+    if next_owner == 3:
+        depot = "acme/depot"
+        state["names"][depot] = (depot, 1)
+        state["open"].append(
+            {**found(1), "repo": depot, "url": f"https://github.com/{depot}/pull/1"}
+        )
+        sweep.run(db, s)
+        assert actions(db) == {"first": depot, "new": destination}
 
 
 @pytest.mark.parametrize("locate", [True, False])
@@ -149,7 +164,7 @@ def test_outcome_from_a_new_owner_cannot_leave_a_green_actionable_pull(
 ):
     s, db, state = watched
     client = TestClient(create_app(s, db), follow_redirects=False)
-    [old] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    [old] = forms(client, "/pr/acme/shop/1")
     assert db.one("SELECT checks FROM prs")["checks"] == "green"
     state.update(open=[], names={SHOP: (SHOP, 2), STORE: (STORE, 1)})
 
@@ -171,7 +186,7 @@ def test_conflicting_outcome_and_metadata_block_presses_until_next_confirmation(
 ):
     s, db, state = watched
     client = TestClient(create_app(s, db), follow_redirects=False)
-    [old] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    [old] = forms(client, "/pr/acme/shop/1")
     state.update(open=[], names={SHOP: (SHOP, 2), STORE: (STORE, 1)})
     state["passes"].append(published("uncertain", "03"))
     with monkeypatch.context() as m:
@@ -182,5 +197,94 @@ def test_conflicting_outcome_and_metadata_block_presses_until_next_confirmation(
     state["open"] = [found(1)]
     sweep.run(db, s)
     assert actions(db) == {"first": STORE, "uncertain": SHOP}
-    [fresh] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    [fresh] = forms(client, "/pr/acme/shop/1")
     assert client.post("/delegate", data=fresh).status_code == 303
+
+
+@pytest.mark.parametrize("outcome", ["error", "closed", "legacy"])
+def test_conflicting_locations_withhold_existing_work_until_confirmed(watched, outcome):
+    s, db, state = watched
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    if outcome == "legacy":
+        db.run("UPDATE prs SET repo_id=NULL")
+    state.update(
+        names={SHOP: (SHOP, 2), MARKET: (MARKET, 2), STORE: (STORE, 1)},
+        open=[{**found(9), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/9"}],
+        ended={1: "error" if outcome == "error" else "closed"},
+    )
+    sweep.run(db, s)
+    row = db.one("SELECT state, checks FROM prs WHERE repo=?", SHOP)
+    assert tuple(row) == ("open", "")
+    assert not client.get("/delegations").json()
+    assert client.post("/delegate", data=old).status_code == 409
+    assert db.one("SELECT checks FROM prs WHERE repo=?", MARKET)["checks"] == "green"
+
+    state.update(
+        names={SHOP: (SHOP, 2), MARKET: (SHOP, 2), STORE: (STORE, 1)}, open=[found(1)], ended={}
+    )
+    sweep.run(db, s)
+    assert [r["repo"] for r in client.get("/delegations").json()] == [STORE]
+    assert actions(db) == {"first": STORE}
+
+
+@pytest.mark.parametrize("destination", [SHOP, MARKET])
+def test_mixed_history_follows_known_pull_ids_but_detaches_unidentified_decisions(
+    watched, destination
+):
+    s, db, state = watched
+    state["survey"] = [marked_item("issue", 5, "open", BODY)]
+    reply = {"repo": SHOP, "pr": 9, "action": "left", "why": "rec-1 deferred"}
+    state["passes"].append(record("reply", [reply]))
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    web = "/recommendations/done"
+    path = "/recommendations/acme/shop/5/"
+    [mark] = forms(client, path + "1", web)
+    assert client.post(web, data=mark).status_code == 303
+    [second] = forms(client, path + "2", web)
+    assert client.post(web, data=second).status_code == 303
+    [undo] = forms(client, path + "2", web)
+    assert client.post(web, data=undo).status_code == 303
+    [issue] = forms(client, path + "2")
+    assert client.post("/delegate", data=issue).status_code == 303
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET state='closed'")
+    db.run(
+        "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, 9, 'another owner', 'closed', 2, 'test', '', '', '', 'second', ''), "
+        "(?, 8, 'original owner', 'closed', 1, 'test', '', '', '', 'first', '')",
+        SHOP,
+        STORE,
+    )
+    state.update(
+        names={SHOP: (destination, 2), STORE: (STORE, 1), MARKET: (destination, 2)},
+        open=[found(1)],
+    )
+    state["passes"].insert(0, published("new", "03"))
+    for _ in range(2):
+        sweep.run(db, s)
+        db = open_db(db.path)
+        client = TestClient(create_app(s, db), follow_redirects=False)
+        history = actions(db)
+        assert history["first"] == STORE and history["new"] == destination
+        assert history["reply"].startswith("@unavailable/")
+        assert {(r["repo"], r["key"]) for r in client.get("/delegations").json()} == {(STORE, "pr")}
+        assert db.one("SELECT repo FROM settled")["repo"].startswith("@unavailable/")
+        assert db.one("SELECT repo FROM put_backs")["repo"].startswith("@unavailable/")
+        assert not client.get("/api/v1/recommendations").json()["processed"]
+        [need] = client.get("/api/v1/newsletters/first").json()["needs_you"]
+        assert not need.get("delegate") and not need.get("url")
+        assert client.post("/delegate", data=old).status_code == 409
+        assert client.post("/delegate", data=issue).status_code == 409
+        assert client.post(web, data=mark).status_code == 409
+        assert client.post(web, data=undo).status_code == 409
+        assert (
+            client.post(
+                "/delegate", data={k: v for k, v in old.items() if k != "repo_id"}
+            ).status_code
+            == 409
+        )

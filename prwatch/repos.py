@@ -8,6 +8,7 @@ import re
 from fieldkit.db import DB
 
 UNAVAILABLE = "@unavailable/"  # cannot be a GitHub owner
+MIXED = UNAVAILABLE + "mixed/"  # old records without an identifiable owner
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)")
 
@@ -34,15 +35,23 @@ def pass_names(db: DB, generation: int, unwatched: str) -> dict[str, str]:
 
 def repo_ids(db: DB) -> dict[str, int]:
     """Use direct reads first. On upgrade only unambiguous pull histories identify a name."""
-    known = {
-        r["repo"].lower(): r["repo_id"]
-        for r in db.all(
-            "SELECT repo, MIN(repo_id) repo_id FROM prs WHERE repo_id IS NOT NULL "
-            "GROUP BY repo HAVING MIN(repo_id) = MAX(repo_id)"
-        )
-    }
-    known.update({r["repo"].lower(): r["repo_id"] for r in db.all("SELECT * FROM repositories")})
-    return known
+    return repo_history(db)[0]
+
+
+def repo_history(db: DB) -> tuple[dict[str, int], set[str]]:
+    """Separate known owners from names shared by multiple legacy pull histories."""
+    known = {r["repo"].lower(): r["repo_id"] for r in db.all("SELECT * FROM repositories")}
+    mixed = set()
+    for row in db.all(
+        "SELECT repo, MIN(repo_id), MAX(repo_id) FROM prs WHERE repo_id IS NOT NULL GROUP BY repo"
+    ):
+        name = row["repo"].lower()
+        if name not in known:
+            if row[1] == row[2]:
+                known[name] = row[1]
+            else:
+                mixed.add(name)
+    return known, mixed
 
 
 def matches_owner(db: DB, name: str, repo_id: int | None) -> bool:

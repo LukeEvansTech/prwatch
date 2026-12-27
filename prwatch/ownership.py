@@ -13,7 +13,7 @@ from fieldkit.db import DB
 from . import github
 from .config import Settings
 from .recs import REPO, put_back
-from .repos import UNAVAILABLE, repo_ids, resolve
+from .repos import MIXED, UNAVAILABLE, repo_history, resolve
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,9 @@ class Ownership:
         self.aliases = {k: v for k, v in aliases.items() if k.lower() != v.lower()}
         if self.aliases != aliases:
             db.put("renames", self.aliases)
-        self.known = {k: v for k, v in repo_ids(db).items() if k not in self.aliases}
+        known, mixed = repo_history(db)
+        self.known = {k: v for k, v in known.items() if k not in self.aliases}
+        self.mixed = mixed.difference(self.aliases)
         # Older readers could store the replacement's pulls under a name
         # that still redirected the original owner's reports and actions.
         self.alias_pulls: dict[int, set[str]] = {}
@@ -79,6 +81,13 @@ class Ownership:
                     number,
                 )
 
+    def _invalidate(self, name: str) -> None:
+        """A contradicted binding is unsafe even if locating its owner fails."""
+        self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", name)
+        self.db.run(
+            "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND state = 'open'", name
+        )
+
     def pending(
         self, names: set[str], unwatched: set[str] | None = None, *, decisions: bool = False
     ) -> set[str]:
@@ -91,7 +100,9 @@ class Ownership:
         for name in names:
             if not REPO.fullmatch(name) or not all(part.strip(".") for part in name.split("/")):
                 continue
-            known = name in self.known or name in self.aliases or name in targets
+            known = (
+                name in self.known or name in self.aliases or name in targets or name in self.mixed
+            )
             if name.split("/")[0] not in self.tokens:
                 # A removed account can still appear in the loop's reports. Keep its
                 # last binding, but withhold presses until the account is read again.
@@ -126,7 +137,7 @@ class Ownership:
                 and self.known.get(self.aliases.get(name, name).lower()) != read["repo_id"]
             ):
                 self.failed.add(name)
-                self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", name)
+                self._invalidate(name)
             return name not in self.failed
         if read is None and name in self.failed:
             return False
@@ -180,11 +191,7 @@ class Ownership:
 
     def _confirm(self, name: str, repo: str, repo_id: int) -> None:
         """Follow an observed redirect, or retire an alias whose name has been reused."""
-        # A failed pull may be followed by a direct repository read. A stale
-        # answer cannot move an ID already read at another name in this sweep.
         reported = repo.lower()
-        if self.locations.get(repo_id, reported) != reported:
-            raise ValueError("conflicting repository locations in one sweep")
         # A transfer outside the watched accounts stays at its readable old spelling.
         # Still compare IDs so a replacement that transferred too cannot inherit work.
         if not self.tokens.get(repo.split("/")[0].lower()):
@@ -195,6 +202,17 @@ class Ownership:
                 else name
             )
         target = repo.lower()
+        claims = {name: repo_id, target: repo_id}
+        for key in claims:
+            former = self.aliases.get(key, key).lower()
+            if key in self.mixed or (
+                (key in self.aliases or key in self.known) and self.known.get(former) != repo_id
+            ):
+                self._invalidate(key)
+        # Invalidate the previous binding before a conflicting location or
+        # an unreadable former alias destination can interrupt confirmation.
+        if self.locations.get(repo_id, reported) != reported:
+            raise ValueError("conflicting repository locations in one sweep")
         # An upgraded database may have no reliable pull ID at the old destination.
         # A redirect back to the original spelling is itself evidence of a return.
         for spelling in (name, target):
@@ -212,7 +230,6 @@ class Ownership:
 
         # Follow occupied destinations by ID before moving anything. A swap closes
         # the chain when it reaches an identity we already located in this read.
-        claims = {name: repo_id, target: repo_id}
         locations = {repo_id: repo}
         todo = list(claims)
         while todo:
@@ -220,10 +237,8 @@ class Ownership:
             displaced = self.known.get(key)
             if displaced is None or displaced == claims[key]:
                 continue
-            self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", key)
-            self.db.run(
-                "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND state = 'open'", key
-            )
+            if key not in (name, target):
+                self._invalidate(key)
             if displaced in locations:
                 continue
             destination = self._locate(key, displaced)
@@ -263,6 +278,24 @@ class Ownership:
             # or moving its history wholesale. In a swap the outgoing owner
             # moves with its records, not into the unavailable bucket.
             for spelling, identity in claims.items():
+                if spelling in self.mixed:
+                    # Earlier passes use a name alone. The pull rows are the
+                    # only records that still identify which owner did what.
+                    detached = MIXED + uuid.uuid4().hex
+                    moves[spelling] = retired[spelling] = detached
+                    for alias, target_name in self.aliases.items():
+                        if target_name.lower() == spelling:
+                            retired[alias] = detached
+                    for key, previous_id in _split_pulls(c, spelling).items():
+                        candidates = [n for n, i in self.known.items() if i == previous_id]
+                        if previous_id in locations:
+                            moves[key] = locations[previous_id]
+                        elif len(candidates) == 1:
+                            moves[key] = candidates[0]
+                        else:
+                            moves[key] = f"{UNAVAILABLE}{previous_id}"
+                            parked[moves[key]] = previous_id
+                    continue
                 if spelling in moves:
                     expected = self.known.get(spelling, identity)
                 elif spelling == locations[identity].lower():
@@ -296,6 +329,7 @@ class Ownership:
                     (identity, destination),
                 )
             c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(key,) for key in claims])
+        self.mixed.difference_update(claims)
         self.known.update(parked)
         for key in moves:
             self.known.pop(key, None)
@@ -317,6 +351,29 @@ class Ownership:
             if self.tokens.get(destination.split("/")[0].lower()):
                 return destination
         return f"{UNAVAILABLE}{identity}"
+
+
+def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
+    """Stage each legacy owner's pulls and their identifiable work separately."""
+    pulls = {}
+    for (identity,) in c.execute(
+        "SELECT DISTINCT repo_id FROM prs WHERE repo = ? AND repo_id IS NOT NULL", (name,)
+    ).fetchall():
+        key = f"@moving/{uuid.uuid4().hex}"
+        pulls[key] = identity
+        c.execute(
+            "UPDATE actions SET repo = ?1 WHERE repo = ?2 AND pr IN "
+            "(SELECT number FROM prs WHERE repo = ?2 AND repo_id = ?3) "
+            "AND why NOT GLOB 'rec-[0-9]*'",
+            (key, name, identity),
+        )
+        c.execute(
+            "UPDATE delegations SET repo = ?1 WHERE repo = ?2 AND key = 'pr' AND pr IN "
+            "(SELECT number FROM prs WHERE repo = ?2 AND repo_id = ?3)",
+            (key, name, identity),
+        )
+        c.execute("UPDATE prs SET repo = ? WHERE repo = ? AND repo_id = ?", (key, name, identity))
+    return pulls
 
 
 def _relocate(c: sqlite3.Connection, moves: dict[str, str]) -> None:

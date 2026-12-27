@@ -21,7 +21,7 @@ from . import github, logs, opener, recs
 from .config import Settings
 from .ownership import Ownership
 from .recs import is_number, remember
-from .repos import DELEGATION_DAYS, UNAVAILABLE, named_repos, pass_names, resolve
+from .repos import DELEGATION_DAYS, MIXED, UNAVAILABLE, named_repos, pass_names, resolve
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -67,7 +67,9 @@ def read_owner(
             )
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
-            if "repo_id" not in p and (name in ownership.aliases or name in ownership.known):
+            if "repo_id" not in p and (
+                name in ownership.aliases or name in ownership.known or name in ownership.mixed
+            ):
                 # The repository endpoint may still identify the owner for other reads.
                 # A search hit alone cannot tell a redirect from a different repository.
                 # Do not copy its title over a known pull or keep yesterday's green checks.
@@ -107,7 +109,9 @@ def read_owner(
             partial = True
             continue
         repo = row["repo"]
-        if row["repo_id"] is not None and row["repo_id"] != end["repo_id"]:
+        binding = ownership.aliases.get(repo.lower(), repo).lower()
+        identity = row["repo_id"] or ownership.known.get(binding)
+        if identity is not None and identity != end["repo_id"]:
             # The other repository's outcome cannot close our pull, but it
             # disproves the old binding even if the metadata lookup failed.
             ownership.unread(repo.lower(), row["number"])
@@ -219,12 +223,28 @@ def store_pass(
         )
         unwatched = saved["unwatched"] if saved else json.dumps(sorted(removed))
         renames = pass_names(db, generation, unwatched)
+        # A mixed legacy name has no single destination. Each previously
+        # identified action follows its own pull across later renames.
+        bindings = {}
+        if saved and any(name.startswith(MIXED) for name in renames.values()):
+            bindings = {
+                (r["idx"], r["pr"]): r["repo"]
+                for r in db.all("SELECT idx, pr, repo FROM actions WHERE pass_id = ?", pass_id)
+            }
+
+        def address(index: int, action: dict) -> str:
+            repo = str(action["repo"])
+            target = renames.get(repo.lower(), repo)
+            if target.startswith(MIXED):
+                return bindings.get((index, action["pr"]), target)
+            return target
+
         actions = [
             (
                 pass_id,
                 n,
                 rec["_time"],
-                renames.get(str(a["repo"]).lower(), str(a["repo"])),
+                address(n, a),
                 a["pr"],
                 str(a["action"]),
                 str(a["why"]),
