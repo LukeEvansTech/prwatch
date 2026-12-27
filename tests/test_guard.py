@@ -98,9 +98,7 @@ def test_a_write_from_our_own_page_or_with_no_browser_headers_is_accepted(guarde
     app, db, started = guarded
     client = TestClient(app, base_url=OURS)
     need = {"key": "shop-plan", "title": "Plan"}
-    db.run(
-        "INSERT INTO passes VALUES ('p', '2026-01-01', ?)", json.dumps({"needs_you": [need]})
-    )
+    db.run("INSERT INTO passes VALUES ('p', '2026-01-01', ?)", json.dumps({"needs_you": [need]}))
     for path, kw in WRITES:
         if path == "/delegate":
             kw = {"data": {**kw["data"], "entry_id": views.entry_id(need)}}

@@ -15,6 +15,7 @@ HEAD, MOVED = "a1" * 20, "b2" * 20
 LINK = "https://github.com/acme/shop/pull/7"
 FOUR = ("time", "repo", "pr", "key")
 SURVEY = "## 1. Quiet the logs\n\nFirst words.\n\n## 2. Swap the app\n\nSecond words.\n"
+FIRST_SECTION = SURVEY.split("## 2.", maxsplit=1)[0]
 
 
 def plan(**kw):
@@ -196,7 +197,7 @@ def test_a_needs_you_entry_about_a_section_sends_that_sections_revision(made):
     assert client.post("/delegate", data=form).status_code == 409
 
 
-@pytest.mark.parametrize("body", [SURVEY.split("## 2.")[0], SURVEY.replace("## 2.", "## 3."), ""])
+@pytest.mark.parametrize("body", [FIRST_SECTION, SURVEY.replace("## 2.", "## 3."), ""])
 def test_a_report_lists_only_current_sections(made, body):
     client, db = made
     report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "t", "why": "w"})
@@ -349,7 +350,7 @@ def test_report_and_feed_follow_pending_decisions(made):
     assert client.post("/delegate", data=form).status_code == 409
     assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 303
     assert forms(client, "/") == [form]
-    survey(db, SURVEY.split("## 2.")[0])
+    survey(db, FIRST_SECTION)
     assert not forms(client, "/")
     assert client.get("/api/v1/needs").json()["needs_you"][0]["delegate"] is None
     assert client.post("/delegate", data=form).status_code == 409

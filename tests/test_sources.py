@@ -139,7 +139,7 @@ def test_page_and_phone_use_saved_sources_for_a_large_survey(survey, monkeypatch
     assert saved[0]["sources"][0]["url"] == URL
     assert saved[-1]["sources"] == []
 
-    def unexpected(*args):
+    def unexpected(*_args):
         pytest.fail("The survey already has the sources")
 
     monkeypatch.setattr(recs, "sources", unexpected)
