@@ -152,3 +152,29 @@ def test_page_and_phone_use_saved_sources_for_a_large_survey(survey, monkeypatch
 
     db.put("recommendations", {"items": items[:1]})  # a survey from before the upgrade
     assert recs.recommendations(db)["open"][0]["sources"] == []
+
+
+def test_pages_use_saved_decisions_for_a_large_survey(survey, monkeypatch):
+    s, db, items = survey
+    for n in range(1, 2002):
+        body = f"## 1. Choice {n}\n\n[link]({URL})\n\nOne paragraph."
+        items.append(item("issue", n, body))
+    items.append({**item("issue", 2002, "Finished"), "state": "closed"})
+    sweep.read_recommendations(db, s)
+
+    def unexpected(*_args):
+        pytest.fail("The survey already has the decisions")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recs, "decisions", unexpected)
+        for _ in range(2):
+            got = recs.recommendations(db)
+            assert got["count"] == 2001
+            decision = got["waiting"][-1]["decisions"][0]
+            assert decision["sources"][0]["url"] == URL
+            assert decision["paras"] == [("", "One paragraph.")]
+            assert got["done"][0]["number"] == 2002
+
+    db.put("recommendations", {"items": items[:1]})
+    old = recs.recommendations(db)["waiting"][0]["decisions"][0]
+    assert old == got["waiting"][0]["decisions"][0]

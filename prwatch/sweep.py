@@ -313,6 +313,8 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
     for i in items:
         if i["kind"] == "pr":
             i["sources"] = recs.sources(i.get("body") or "", i["repo"])
+        elif i["kind"] == "issue" and i["state"] == "open":
+            i["decisions"] = recs.decisions(i["body"], i["repo"])
     with db.tx() as c:
         c.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",

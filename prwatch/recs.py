@@ -357,8 +357,10 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     }
     marked = []
     for i in waiting:
-        i["decisions"] = [dict(d) for d in _read_issue(i["body"], i["repo"])]
+        if "decisions" not in i:  # A survey saved before the first sweep on this version.
+            i["decisions"] = [dict(d) for d in _read_issue(i["body"], i["repo"])]
         for d in i["decisions"]:
+            d["paras"] = [tuple(p) for p in d["paras"]]  # JSON stores pairs as lists.
             if d.get("duplicate"):
                 d["done"] = None
                 d["review"] = "This number appears more than once. Check the issue before acting."
