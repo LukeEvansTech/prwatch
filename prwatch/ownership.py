@@ -65,6 +65,18 @@ class Ownership:
         known, mixed = repo_history(db)
         self.known = {k: v for k, v in known.items() if k not in self.aliases}
         self.mixed = mixed.difference(self.aliases)
+        self.incomplete: set[str] = set()
+        if self.alias_pulls:
+            unresolved = {r["repo"].lower() for r in db.all("SELECT repo FROM unresolved_names")}
+            self.incomplete = (
+                {
+                    self.aliases[alias].lower()
+                    for aliases_with_pulls in self.alias_pulls.values()
+                    for alias in aliases_with_pulls
+                }
+                .intersection(unresolved)
+                .difference(known, mixed)
+            )
         self.fresh_pulls: set[tuple[int, int]] = set()
         self.checked: set[str] = set()
         self.locations: dict[int, str] = {}
@@ -191,6 +203,8 @@ class Ownership:
         parked: dict[str, int] = {}
         with self.db.tx() as c:
             moves = {name: destination}
+            if name in self.incomplete:
+                parked = repair_legacy_aliases(c, name)
             if name in self.mixed:
                 moves, retired, parked = self._split_mixed(c, name, {})
                 destination = moves[name]
@@ -205,6 +219,7 @@ class Ownership:
             c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(aliases),))
             c.execute("DELETE FROM unresolved_names WHERE repo = ?", (name,))
         self.aliases = aliases
+        self.incomplete.discard(name)
         self.mixed.discard(name)
         self.known.update(parked)
         if identity is not None:
@@ -236,7 +251,14 @@ class Ownership:
             raise ValueError("conflicting repository locations in one sweep")
         # An upgraded database may have no reliable pull ID at the old destination.
         # A redirect back to the original spelling is itself evidence of a return.
-        for spelling in (name, target):
+        # A read under a third name can also move the last ID-bearing pull
+        # out of a legacy alias. Check its former destination first.
+        previous_names = [
+            alias
+            for alias in self.alias_pulls.get(repo_id, ())
+            if self.aliases.get(alias, "").lower() in self.incomplete
+        ]
+        for spelling in (name, target, *previous_names):
             former = self.aliases.get(spelling, "").lower()
             if (
                 former
@@ -294,6 +316,14 @@ class Ownership:
         # decisions and replay boundaries become visible in a single commit.
         parked = {}
         with self.db.tx() as c:
+            # Retain the original evidence until all pending groups in this move are resolved.
+            for spelling in self.incomplete.intersection(claims):
+                recovered = repair_legacy_aliases(c, spelling, claims[spelling])
+                for bucket, owner in recovered.items():
+                    if owner in locations:
+                        moves[bucket] = locations[owner]
+                    else:
+                        parked[bucket] = owner
             # Legacy names can hold pulls from several owners, with or without
             # a stored alias. Separate conflicting IDs before filling a name
             # or moving its history wholesale. In a swap the outgoing owner
@@ -338,6 +368,7 @@ class Ownership:
                     (identity, destination),
                 )
             c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(key,) for key in claims])
+        self.incomplete.difference_update(claims)
         self.mixed.difference_update(claims)
         self.known.update(parked)
         for key in moves:
@@ -438,12 +469,17 @@ def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
     return pulls
 
 
-def repair_legacy_aliases(c: sqlite3.Connection) -> None:
-    """An old alias could fold work from two repositories into one name."""
-    if c.execute(
-        "SELECT 1 FROM repositories UNION ALL SELECT 1 FROM reused_names LIMIT 1"
-    ).fetchone():
-        return  # the new reader already recorded ownership or a replay boundary
+def repair_legacy_aliases(
+    c: sqlite3.Connection, pending: str | None = None, confirmed_id: int | None = None
+) -> dict[str, int]:
+    """Repair old aliases before serving presses or committing a newly identified target."""
+    if (
+        pending is None
+        and c.execute(
+            "SELECT 1 FROM repositories UNION ALL SELECT 1 FROM reused_names LIMIT 1"
+        ).fetchone()
+    ):
+        return {}  # the new reader already recorded ownership or a replay boundary
     groups: dict[str, set[str]] = {}
     for alias, target in c.execute(
         "SELECT key, value FROM json_each((SELECT value FROM kv WHERE key = 'renames'))"
@@ -452,21 +488,35 @@ def repair_legacy_aliases(c: sqlite3.Connection) -> None:
             groups.setdefault(target.lower(), {target.lower()}).add(alias.lower())
 
     detached: dict[str, str] = {}
+    parked: dict[str, int] = {}
     for target, names in groups.items():
+        if pending is not None and target != pending:
+            continue
         keys = json.dumps(sorted(names))
         pulls: dict[int, list[sqlite3.Row]] = {}
-        original: set[int] = set()
+        original: set[int] = {confirmed_id} if confirmed_id is not None else set()
         others: set[int] = set()
         for row in c.execute(
-            "SELECT repo, number, repo_id, created, first_seen FROM prs "
-            "WHERE repo IN (SELECT value FROM json_each(?))",
-            (keys,),
+            "SELECT repo, number, COALESCE(repo_id, CASE WHEN repo = ? THEN ? END) AS repo_id, "
+            "created, first_seen FROM prs WHERE repo IN (SELECT value FROM json_each(?))",
+            (target, confirmed_id, keys),
         ):
             pulls.setdefault(row["number"], []).append(row)
             if row["repo_id"] is not None:
                 owners = original if row["repo"].lower() == target else others
                 owners.add(row["repo_id"])
-        if not original or not others or len(original | others) == 1:
+        if not others:
+            continue
+        if not original and pending is None:
+            # Renames predate pull IDs. Withhold every press in this group
+            # until we can tell a lagging search from a different owner.
+            c.executemany(
+                "INSERT OR IGNORE INTO unresolved_names VALUES (?)", [(n,) for n in names]
+            )
+            continue
+        if pending is not None:
+            c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(n,) for n in names])
+        if original and len(original | others) == 1:
             continue
         # The published report still carries the original spelling. Protect
         # both names on replay and keep the pull rows for ordinary ID recovery.
@@ -489,10 +539,12 @@ def repair_legacy_aliases(c: sqlite3.Connection) -> None:
             else:
                 destination = f"{UNAVAILABLE}{identity}"
                 _remember(c, destination, identity)
+                parked[destination] = identity
             c.execute("UPDATE actions SET repo = ? WHERE rowid = ?", (destination, action["rowid"]))
     if detached:
         _move_recommendations(c, detached)
         c.executemany("INSERT INTO reused_names (name, repo) VALUES (?, ?)", detached.items())
+    return parked
 
 
 def _alias_action_owner(

@@ -557,3 +557,148 @@ def test_confirmed_reader_bindings_survive_another_legacy_alias_pull(renamed):
     assert db.one("SELECT repo FROM settled")["repo"] == STORE
     report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='first'"))
     assert report["needs_you"][0]["url"] == f"https://github.com/{STORE}/pull/1"
+
+
+@pytest.fixture
+def incomplete_alias(renamed):
+    """The old alias predates repository IDs, but a later read identified shop#9."""
+    s, db, state = renamed
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET repo_id=NULL")
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,9,'later pull','closed',2,'test','','2026-01-03','','2026-01-03','')",
+        SHOP,
+    )
+    action = {"repo": SHOP, "pr": 9, "action": "left", "why": "review"}
+    report = {"needs_you": [{"key": "plan", "title": "review", "url": found(9)["url"]}]}
+    old = {**record("old", [action], report), "_time": "2026-01-04T12:00:00Z"}
+    state["passes"].append(old)
+    assert sweep.store_pass(db, old)
+    issue = {**marked_item("issue", 5, "open", BODY), "repo": STORE}
+    db.put("recommendations", {"items": [issue]})
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [done] = forms(client, "/recommendations/acme/store/5/1", "/recommendations/done")
+    [delegate] = forms(client, "/recommendations/acme/store/5/2")
+    assert "repo_id" not in done and "repo_id" not in delegate
+    assert client.post("/recommendations/done", data=done).status_code == 303
+    [undo] = forms(client, "/recommendations/acme/store/5/1", "/recommendations/done")
+    assert client.post("/delegate", data=delegate).status_code == 303
+    state["names"][SHOP] = (SHOP, 2)
+    return s, db, state, undo, delegate
+
+
+@pytest.mark.parametrize("order", [(SHOP, STORE), (STORE, SHOP)])
+@pytest.mark.parametrize("target", ["unknown", "absent", "same"])
+@pytest.mark.parametrize("startup", [True, False])
+def test_alias_waits_for_an_unknown_destination_before_serving_old_presses(
+    incomplete_alias, order, target, startup
+):
+    s, db, state, undo, delegate = incomplete_alias
+    if target == "absent":
+        db.run("DELETE FROM prs WHERE repo=?", STORE)
+    if target == "same":
+        state["names"] = {SHOP: (STORE, 2), STORE: (STORE, 2)}
+    if startup:
+        db.run("ALTER TABLE passes DROP COLUMN generation")
+        db = open_db(db.path)
+    else:
+        sweep.Ownership(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    assert not client.get("/delegations").json()
+    assert client.post("/delegate", data=delegate).status_code == 409
+    assert client.post("/recommendations/done", data=undo).status_code == 409
+    proof = sweep.Ownership(db, s)
+    for name in order:
+        assert proof.check(name)
+    same = target == "same"
+    for _ in range(2):
+        db = open_db(db.path)
+        for rec in state["passes"]:
+            assert sweep.store_pass(db, rec)
+        assert actions(db)["old"] == (STORE if same else SHOP)
+        if target != "absent":
+            assert actions(db)["first"] == STORE
+        report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='old'"))
+        assert bool(report["needs_you"][0]["url"]) == same
+        assert bool(client.get("/delegations").json()) == same
+        assert (db.one("SELECT repo FROM settled")["repo"] == STORE) == same
+    assert client.post("/recommendations/done", data=undo).status_code == (303 if same else 409)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_pending_alias_keeps_evidence_across_an_unreadable_target_and_other_repairs(
+    incomplete_alias, monkeypatch, missing
+):
+    s, db, state, _, _ = incomplete_alias
+    db.put("renames", {SHOP: STORE, "acme/old": "acme/new"})
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES ('acme/old',1,'other','closed',3,'test','','','','',''), "
+        "('acme/new',1,'other','closed',4,'test','','','','','')"
+    )
+    db.run("ALTER TABLE passes DROP COLUMN generation")
+    db = open_db(db.path)
+    assert db.one("SELECT 1 FROM reused_names WHERE name='acme/old'")
+    assert not db.one("SELECT 1 FROM reused_names WHERE name=?", SHOP)
+    initial = sweep.github.repository
+
+    def unreadable(name, token):
+        if name != STORE:
+            return initial(name, token)
+        if missing:
+            raise inaccessible(404)
+        raise TimeoutError("metadata unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", unreadable)
+        assert sweep.Ownership(db, s).check(SHOP) == missing
+        assert not TestClient(create_app(s, db)).get("/delegations").json()
+    db = open_db(db.path)
+    assert sweep.Ownership(db, s).check(SHOP)
+    for rec in state["passes"]:
+        assert sweep.store_pass(db, rec)
+    assert actions(db)["old"] == SHOP
+    assert db.one("SELECT repo FROM settled")["repo"].startswith("@unavailable/")
+
+
+def test_a_new_location_cannot_move_the_only_alias_evidence_before_repair(
+    incomplete_alias, monkeypatch
+):
+    s, db, state, _, _ = incomplete_alias
+    state["names"].update({SHOP: (MARKET, 2), MARKET: (MARKET, 2)})
+    incoming = {"repo": MARKET, "repo_id": 2}
+
+    def timeout(*_):
+        raise TimeoutError("temporary failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", timeout)
+        assert not sweep.Ownership(db, s).check(MARKET, incoming)
+    assert db.one("SELECT repo FROM prs WHERE repo_id=2")["repo"] == SHOP
+    db = open_db(db.path)
+    assert sweep.Ownership(db, s).check(MARKET, incoming)
+    for rec in state["passes"]:
+        assert sweep.store_pass(db, rec)
+    assert actions(db) == {"first": STORE, "old": MARKET}
+    assert db.one("SELECT repo FROM prs WHERE repo_id=2")["repo"] == MARKET
+
+
+def test_a_target_outcome_after_metadata_timeout_resolves_the_group_before_saving(
+    incomplete_alias, monkeypatch
+):
+    s, db, _, _, _ = incomplete_alias
+    db.run("UPDATE prs SET state='open' WHERE repo=?", STORE)
+
+    def timeout(*_):
+        raise TimeoutError("temporary failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", timeout)
+        sweep.run(db, s)
+    assert actions(db)["old"] == "@unavailable/2"
+    assert db.one("SELECT repo FROM settled")["repo"].startswith("@unavailable/")
+    db = open_db(db.path)
+    assert sweep.Ownership(db, s).check(SHOP)
+    assert actions(db)["old"] == SHOP
+    assert actions(db)["first"] == STORE

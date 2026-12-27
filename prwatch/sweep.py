@@ -96,14 +96,15 @@ def read_owner(
     if ownership.pending(missing):
         partial = True
     open_now = {(p["repo"].lower(), p["number"]) for p in found}
-    mixed = ownership.mixed.copy()
+    uncertain = ownership.mixed | ownership.incomplete
     for row in db.all(
         "SELECT repo, number, repo_id FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
         owner.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%",
     ):
-        if (row["repo"].lower(), row["number"]) in open_now:
+        name = row["repo"].lower()
+        if (name, row["number"]) in open_now:
             continue
-        if row["repo"].lower() in mixed and row["repo"].lower() not in ownership.mixed:
+        if name in uncertain and name not in ownership.mixed and name not in ownership.incomplete:
             continue  # a previous outcome already separated these rows
         try:  # gone from the open list: ask GitHub how it ended
             end = github.pull(row["repo"], row["number"], token)
@@ -114,7 +115,7 @@ def read_owner(
         repo = row["repo"]
         binding = ownership.aliases.get(repo.lower(), repo).lower()
         identity = row["repo_id"] or ownership.known.get(binding)
-        if repo.lower() in mixed or (identity is not None and identity != end["repo_id"]):
+        if name in uncertain or (identity is not None and identity != end["repo_id"]):
             # The read can identify the repository even after metadata failed.
             # A mixed history may move every row, invalidating this snapshot.
             ownership.unread(repo.lower(), row["number"])
