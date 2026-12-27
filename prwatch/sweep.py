@@ -108,7 +108,10 @@ def read_owner(
             continue
         repo = row["repo"]
         if row["repo_id"] is not None and row["repo_id"] != end["repo_id"]:
-            # An outcome from another repository says nothing about this pull.
+            # The other repository's outcome cannot close our pull, but it
+            # disproves the old binding even if the metadata lookup failed.
+            ownership.unread(repo.lower(), row["number"])
+            ownership.check(repo, end)
             partial = True
             continue
         # Moved to an account that is not watched: it keeps its old name here, which GitHub

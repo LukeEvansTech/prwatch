@@ -106,3 +106,81 @@ def test_unavailable_history_and_majors_show_a_label_without_a_link(watched, mon
         assert "@unavailable/" not in response.text and "Unavailable repository" in response.text
     assert client.get("/api/v1/needs").json()["majors"][0]["url"] is None
     assert client.get("/api/v1/history").json()["items"][0]["url"] is None
+
+
+@pytest.mark.parametrize("next_owner", [1, 3])
+@pytest.mark.parametrize("redirect", [False, True])
+def test_mixed_legacy_name_without_an_alias_does_not_block_incoming_pulls(
+    watched, next_owner, redirect
+):
+    s, db, state = watched
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET state = 'closed', first_seen = 'first'")
+    insert = (
+        "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, 9, 'legacy pull', 'closed', ?, 'test', '', '', '', ?, '')"
+    )
+    db.run(insert, SHOP, 2, "second")
+    db.run(insert, STORE, next_owner, "arriving")
+    assert not db.get("renames", {})
+    destination = STORE if redirect else SHOP
+    state.update(
+        open=[found(9)], names={SHOP: (destination, next_owner), STORE: (destination, next_owner)}
+    )
+    state["passes"].append(published("new", "03"))
+    for _ in range(2):
+        sweep.run(db, s)
+        rows = {r["repo_id"]: r for r in db.all("SELECT * FROM prs WHERE number=9")}
+        assert rows[next_owner]["repo"] == destination
+        assert rows[next_owner]["first_seen"] == "arriving"
+        assert rows[next_owner]["state"] == "open"
+        assert rows[2]["first_seen"] == "second" and rows[2]["repo"] != destination
+        assert actions(db)["new"] == destination
+    state["names"][MARKET] = (MARKET, 2)
+    state["open"].append({**found(9), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/9"})
+    sweep.run(db, s)
+    assert tuple(db.one("SELECT repo, first_seen FROM prs WHERE repo_id=2")) == (MARKET, "second")
+    assert db.one("SELECT first_seen FROM prs WHERE number=1")["first_seen"] == "first"
+
+
+@pytest.mark.parametrize("locate", [True, False])
+def test_outcome_from_a_new_owner_cannot_leave_a_green_actionable_pull(
+    watched, monkeypatch, locate
+):
+    s, db, state = watched
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    assert db.one("SELECT checks FROM prs")["checks"] == "green"
+    state.update(open=[], names={SHOP: (SHOP, 2), STORE: (STORE, 1)})
+
+    def unavailable(name, _token):
+        if locate and name == 1:
+            return {"repo": STORE, "repo_id": 1}
+        raise TimeoutError("metadata unavailable")
+
+    monkeypatch.setattr(sweep.github, "repository", unavailable)
+    sweep.run(db, s)
+    row = db.one("SELECT repo, checks, failing, state FROM prs WHERE repo_id=1")
+    assert tuple(row) == (STORE if locate else SHOP, "", "", "open")
+    assert client.post("/delegate", data=old).status_code == 409
+    assert not client.get("/delegations").json()
+
+
+def test_conflicting_outcome_and_metadata_block_presses_until_next_confirmation(
+    watched, monkeypatch
+):
+    s, db, state = watched
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    state.update(open=[], names={SHOP: (SHOP, 2), STORE: (STORE, 1)})
+    state["passes"].append(published("uncertain", "03"))
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", lambda *_: {"repo": SHOP, "repo_id": 1})
+        sweep.run(db, s)
+    assert client.post("/delegate", data=old).status_code == 409
+    assert "uncertain" not in actions(db)
+    state["open"] = [found(1)]
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "uncertain": SHOP}
+    [fresh] = test_ownership_changes.forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=fresh).status_code == 303

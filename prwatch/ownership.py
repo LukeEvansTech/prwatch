@@ -119,10 +119,15 @@ class Ownership:
         """A failed lookup leaves first reads pending. Replays have their own binding."""
         name = name.lower()
         if name in self.checked:
-            return (
-                read is None
-                or self.known.get(self.aliases.get(name, name).lower()) == read["repo_id"]
-            )
+            # A lagging response can contradict another read in this sweep.
+            # Withhold new work and button presses until the next confirmation.
+            if (
+                read is not None
+                and self.known.get(self.aliases.get(name, name).lower()) != read["repo_id"]
+            ):
+                self.failed.add(name)
+                self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", name)
+            return name not in self.failed
         if read is None and name in self.failed:
             return False
         self.failed.add(name)  # also breaks cycles in an incomplete alias history
@@ -253,21 +258,26 @@ class Ownership:
         # decisions and replay boundaries become visible in a single commit.
         parked = {}
         with self.db.tx() as c:
-            # A new arrival can reclaim an alias before the reader discovers
-            # where its intervening owner went. Reserve that owner's pulls by
-            # ID first, including numbers the arriving repository also used.
-            for identity, destination in locations.items():
-                if destination.lower() not in self.aliases:
-                    continue
+            # Legacy names can hold pulls from several owners, with or without
+            # a stored alias. Separate conflicting IDs before filling a name
+            # or moving its history wholesale. In a swap the outgoing owner
+            # moves with its records, not into the unavailable bucket.
+            for spelling, identity in claims.items():
+                if spelling in moves:
+                    expected = self.known.get(spelling, identity)
+                elif spelling == locations[identity].lower():
+                    expected = identity
+                else:
+                    continue  # a redirect whose pulls move individually below
                 conflicts = c.execute(
                     "SELECT DISTINCT repo_id FROM prs WHERE repo = ? AND repo_id != ?",
-                    (destination, identity),
+                    (spelling, expected),
                 ).fetchall()
                 if conflicts:
-                    _remember(c, destination, identity)  # record reuse before moving its evidence
+                    _remember(c, spelling, identity)  # record reuse before moving its evidence
                 for (previous_id,) in conflicts:
                     bucket = f"{UNAVAILABLE}{previous_id}"
-                    _move_pulls(c, destination, bucket, previous_id)
+                    _move_pulls(c, spelling, bucket, previous_id)
                     parked[bucket] = previous_id
                     if previous_id in locations and locations[previous_id] != bucket:
                         moves[bucket] = locations[previous_id]
