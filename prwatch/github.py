@@ -127,9 +127,9 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
     return out
 
 
-def repository(repo: str, token: str) -> dict:
+def repository(repo: str | int, token: str) -> dict:
     """The name and identity GitHub answers for, including after a redirect."""
-    data = _get(f"repos/{repo}", token)
+    data = _get(f"repositories/{repo}" if isinstance(repo, int) else f"repos/{repo}", token)
     return {"repo": data["full_name"], "repo_id": int(data["id"])}
 
 

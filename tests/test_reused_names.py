@@ -118,6 +118,7 @@ def test_only_a_confirmed_new_identity_ends_a_redirect_and_history_follows_later
         return pull(market if repo == store else repo, number, token)
 
     monkeypatch.setattr(sweep.github, "pull", moved)
+    monkeypatch.setattr(sweep.github, "_get", lambda *_: {"full_name": market, "id": 1})
     state["open"][0] = {**found(1), "repo": market}
     sweep.run(db, s)
     assert db.get("renames", {}) == {store: market}
@@ -238,6 +239,7 @@ def test_last_pull_closes_as_another_repository_takes_the_old_name(renamed, monk
     sweep.run(db, s)
     state["open"].pop()
     state["ended"][9] = "closed"
+    state["ids"]["acme/shop"] = 2
     pull = sweep.github.pull
 
     def moved(repo, number, token):
@@ -255,19 +257,24 @@ def test_last_pull_closes_as_another_repository_takes_the_old_name(renamed, monk
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-def test_old_alias_with_no_reliable_identity_waits_for_confirmation(renamed, mixed):
+def test_old_alias_with_no_reliable_identity_waits_for_confirmation(renamed, mixed, monkeypatch):
     s, db, state = renamed
     # Upgrade with no direct repository reads and incomplete or conflicting pull history.
     db.run("DELETE FROM repositories")
     db.run("UPDATE prs SET state = 'closed', repo_id = CASE WHEN ? THEN number END", mixed)
+
+    def unavailable(*_):
+        raise TimeoutError("GitHub down")
+
     state["ids"] = {"acme/shop": 3}
     state["open"] = [found(9)]
     act = {"repo": "acme/shop", "pr": 9, "action": "left", "why": "new owner"}
     state["passes"].append(record("new", [act]))
-    sweep.run(db, s)
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.github, "_get", unavailable)
+        sweep.run(db, s)
     assert db.get("renames", {}) == {"acme/shop": "acme/store"}
     assert not db.one("SELECT 1 FROM actions WHERE pass_id = 'new'")
-    state["open"].insert(0, {**found(1), "repo": "acme/store"})
     sweep.run(db, s)
     assert db.one("SELECT repo FROM actions WHERE pass_id = 'new'")["repo"] == "acme/shop"
 

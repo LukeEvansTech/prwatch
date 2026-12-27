@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS repositories (
     repo_id INTEGER NOT NULL,
     reused INTEGER NOT NULL DEFAULT 0
 );
+-- A confirmed change of owner whose former repository cannot yet be located.
+CREATE TABLE IF NOT EXISTS unresolved_names (repo TEXT PRIMARY KEY COLLATE NOCASE);
 -- One row per pass of the loop: what it published. id is the loop's run id.
 CREATE TABLE IF NOT EXISTS passes (
     id TEXT PRIMARY KEY,

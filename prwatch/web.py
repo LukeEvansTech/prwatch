@@ -49,7 +49,7 @@ from .recs import (
     whole_issue,
     withdraw_ambiguous,
 )
-from .repos import matches_owner
+from .repos import DELEGATION_DAYS, matches_owner
 from .views import (
     ACTION_TONES,
     ACTIONS,
@@ -91,7 +91,6 @@ TABS = [
     ("recs", "Recommendations", "/recommendations"),
     ("runs", "Runs", "/runs"),
 ]
-DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 
 
 def create_app(  # pylint: disable=too-many-locals,too-many-statements
@@ -155,7 +154,8 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def delegations() -> list:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DELEGATION_DAYS)
         return db.all(
-            "SELECT * FROM delegations WHERE time > ? ORDER BY time",
+            "SELECT * FROM delegations WHERE time > ? "
+            "AND repo NOT IN (SELECT repo FROM unresolved_names) ORDER BY time",
             since.replace(microsecond=0).isoformat(),
         )
 
