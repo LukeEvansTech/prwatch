@@ -56,13 +56,14 @@ def read_owner(
             # Search may lag behind a redirect we have already followed.
             name = p["repo"].lower()
             read = github.pull(p["repo"], p["number"], token)
-            if read["repo"].split("/")[0].lower() in watched:
-                if not ownership.check(name, read):
-                    partial = True
-                    continue
+            if not ownership.check(name, read):
+                partial = True
+                continue
             p.update({**read, "repo": p["repo"]})
             resolve(p, ownership.aliases)
-            p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
+            p["checks"], p["failing"] = github.checks(
+                p["repo"], p["head_sha"], s.token(p["repo"].split("/")[0])
+            )
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
             if "repo_id" not in p and (name in ownership.aliases or name in ownership.known):

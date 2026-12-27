@@ -12,10 +12,27 @@ from fieldkit.db import DB
 
 from . import github
 from .config import Settings
-from .recs import put_back
+from .recs import REPO, put_back
 from .repos import UNAVAILABLE, repo_ids, resolve
 
 log = logging.getLogger(__name__)
+
+
+def _inaccessible(exc: net.StatusError) -> bool:
+    """An exhausted quota is temporary, even when the HTTP status is Forbidden."""
+    if exc.status != 403:
+        return exc.status in (404, 410, 451)
+    response = exc.response
+    if not response:
+        return False
+    headers = response.headers
+    body = response.body.lower()
+    return not (
+        headers.get("x-ratelimit-remaining") == "0"
+        or "retry-after" in headers
+        or b"rate limit" in body
+        or b"abuse detection" in body
+    )
 
 
 class Ownership:
@@ -31,13 +48,22 @@ class Ownership:
 
     def pending(self, names: set[str]) -> set[str]:
         """Check known names on demand. Closed, inactive histories need no polling."""
-        return {
-            name
-            for name in names
-            if not name.startswith(UNAVAILABLE)
-            and (name in self.known or name in self.aliases or name in self.failed)
-            and not self.check(name)
-        }
+        # A survey or pass may be the first sighting of a previously unavailable ID
+        # at a new name. Only look up valid repository paths on watched accounts.
+        parked = any(key.startswith(UNAVAILABLE) for key in self.known)
+        pending = set()
+        for name in names:
+            if not REPO.fullmatch(name) or not all(part.strip(".") for part in name.split("/")):
+                continue
+            if (
+                name in self.known
+                or name in self.aliases
+                or name in self.failed
+                or (parked and name.split("/")[0] in self.tokens)
+            ):
+                if not self.check(name):
+                    pending.add(name)
+        return pending
 
     def _token(self, name: str) -> str:
         token = self.tokens.get(name.lower().split("/")[0])
@@ -58,8 +84,14 @@ class Ownership:
         self.failed.add(name)  # also breaks cycles in an incomplete alias history
         try:
             if read is None:
-                read = github.repository(name, self._token(name))
-            self._confirm(name, read["repo"], read["repo_id"])
+                try:
+                    read = github.repository(name, self._token(name))
+                except net.StatusError as exc:
+                    if not _inaccessible(exc):
+                        raise
+                    self._unavailable(name)
+            if read is not None:
+                self._confirm(name, read["repo"], read["repo_id"])
         except Exception as e:
             log.warning("%s identity not confirmed: %s", name, type(e).__name__)
             return False
@@ -67,15 +99,47 @@ class Ownership:
         self.failed.discard(name)
         return True
 
+    def _unavailable(self, name: str) -> None:
+        """A missing spelling cannot invalidate a live alias destination. Without a
+        reliable legacy ID retain the old records separately, never guess a new owner."""
+        if name in self.aliases:
+            return
+        identity = self.known.get(name)
+        destination = f"{UNAVAILABLE}{identity or uuid.uuid4().hex}"
+        aliases = {k: destination if v.lower() == name else v for k, v in self.aliases.items()}
+        aliases[name] = destination
+        with self.db.tx() as c:
+            _relocate(c, {name: destination})
+            if identity is not None:
+                _remember(c, destination, identity)
+            c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(aliases),))
+            c.execute("DELETE FROM unresolved_names WHERE repo = ?", (name,))
+        self.aliases = aliases
+        if identity is not None:
+            self.known[destination] = self.known.pop(name)
+
     def _confirm(self, name: str, repo: str, repo_id: int) -> None:
         """Follow an observed redirect, or retire an alias whose name has been reused."""
+        # A transfer outside the watched accounts stays at its readable old spelling.
+        # Still compare IDs so a replacement that transferred too cannot inherit work.
+        if not self.tokens.get(repo.split("/")[0].lower()):
+            former = self.aliases.get(name, name)
+            repo = (
+                former
+                if self.known.get(former.lower()) == repo_id and not former.startswith(UNAVAILABLE)
+                else name
+            )
         target = repo.lower()
-        self._token(repo)
         # An upgraded database may have no reliable pull ID at the old destination.
         # A redirect back to the original spelling is itself evidence of a return.
         for spelling in (name, target):
             former = self.aliases.get(spelling, "").lower()
-            if former and former not in (name, target) and former not in self.known:
+            if (
+                former
+                and not former.startswith(UNAVAILABLE)
+                and former not in (name, target)
+                and former not in self.known
+            ):
                 if not self.check(former):
                     raise ValueError("unconfirmed former owner")
 
@@ -148,7 +212,7 @@ class Ownership:
         try:
             result = github.repository(identity, self._token(name))
         except net.StatusError as exc:
-            if exc.status not in (403, 404, 410, 451):
+            if not _inaccessible(exc):
                 raise
         else:
             if result["repo_id"] != identity:

@@ -273,17 +273,15 @@ def test_inaccessible_owner_preserves_history_without_blocking_the_replacement(
             return metadata(repo, token)
         if reason == "unwatched":
             return {"repo": "outside/shop", "repo_id": 1}
-        error = net.StatusError("not accessible")
-        error.status = reason
-        raise error
+        raise inaccessible(reason)
 
     monkeypatch.setattr(sweep.github, "repository", lookup)
-    state["names"] = {SHOP: (SHOP, 2)}
+    state["names"] = {SHOP: (SHOP, 2), MARKET: (MARKET, 3)}
     state["passes"].append(published("second", "03"))
     issue = marked_item("issue", 5, "open", BODY)
     state["survey"] = [
         issue,
-        {**issue, "repo": STORE, "url": f"https://github.com/{STORE}/issues/5"},
+        {**issue, "repo": MARKET, "url": f"https://github.com/{MARKET}/issues/5"},
     ]
     for _ in range(2):
         db.put("logs_read_at", 0)
@@ -291,7 +289,7 @@ def test_inaccessible_owner_preserves_history_without_blocking_the_replacement(
         assert actions(db) == {"first": "@unavailable/1", "second": SHOP}
         assert [(r["repo"], r["repo_id"]) for r in views.open_prs(db)] == [(SHOP, 2)]
         assert db.get("logs_read_at", 0) > 0
-        assert {i["repo"] for i in db.get("recommendations", {})["items"]} == {SHOP, STORE}
+        assert {i["repo"] for i in db.get("recommendations", {})["items"]} == {SHOP, MARKET}
         assert client.get("/delegations").json() == []
         assert client.post("/delegate", data=old).status_code == 409
         report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='first'"))
@@ -358,3 +356,129 @@ def test_unreadable_dormant_alias_does_not_mark_an_account_partial(renamed):
     assert not db.one("SELECT partial FROM run_sources WHERE run_id=? AND name='github:acme'", run)[
         "partial"
     ]
+
+
+def inaccessible(status, headers=None, body=b""):
+    error = net.StatusError("inaccessible")
+    error.status = status
+    error.response = net.Response(status, headers or {}, body, len(body), 1, 0)
+    return error
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_transfer_or_deletion_keeps_other_work_in_the_same_pass(watched, monkeypatch, missing):
+    s, db, state = watched
+    state.update(open=[], ended={1: "closed"})
+    sweep.run(db, s)
+    metadata = sweep.github.repository
+
+    def lookup(repo, token):
+        if repo in (SHOP, 1):
+            if missing:
+                raise inaccessible(404)
+            return {"repo": "outside/shop", "repo_id": 1}
+        return metadata(repo, token)
+
+    monkeypatch.setattr(sweep.github, "repository", lookup)
+    state["names"][MARKET] = (MARKET, 3)
+    state["passes"].append(
+        record(
+            "both", [{"repo": r, "pr": 1, "action": "fixed", "why": "done"} for r in (SHOP, MARKET)]
+        )
+    )
+    db.put("logs_read_at", 0)
+    sweep.run(db, s)
+    names = [
+        r["repo"] for r in db.all("SELECT repo FROM actions WHERE pass_id='both' ORDER BY idx")
+    ]
+    assert names == ["@unavailable/1" if missing else SHOP, MARKET]
+    assert db.get("logs_read_at", 0) > 0
+
+
+def test_gone_legacy_target_cannot_block_a_confirmed_replacement(renamed, monkeypatch):
+    s, db, state = renamed
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET repo_id=NULL")
+    state["names"][SHOP] = (SHOP, 2)
+    state["open"] = [found(1)]
+    state["ended"].clear()
+    state["passes"].append(published("new", "03"))
+    state["survey"] = [marked_item("issue", 5, "open", BODY)]
+
+    def gone(*_):
+        raise inaccessible(404)
+
+    monkeypatch.setattr(sweep.github, "repository", gone)
+    sweep.run(db, s)
+    assert actions(db)["first"].startswith("@unavailable/")
+    assert actions(db)["new"] == SHOP
+    assert [i["repo"] for i in db.get("recommendations", {})["items"]] == [SHOP]
+    assert [p["repo_id"] for p in views.open_prs(db)] == [2]
+
+
+@pytest.mark.parametrize(
+    "headers,body",
+    [
+        ({"x-ratelimit-remaining": "0"}, b""),
+        ({"retry-after": "120"}, b""),
+        ({}, b"secondary rate limit"),
+    ],
+)
+def test_rate_limits_are_retried_before_admitting_a_new_owner(watched, monkeypatch, headers, body):
+    s, db, state = watched
+    state["names"] = {SHOP: (SHOP, 2), STORE: (STORE, 1)}
+    state["passes"].append(published("fresh", "03"))
+
+    def limited(*_):
+        raise inaccessible(403, headers, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.github, "repository", limited)
+        sweep.run(db, s)
+    assert actions(db) == {"first": SHOP}
+    assert db.one("SELECT checks FROM prs")["checks"] == ""
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "fresh": SHOP}
+
+
+@pytest.mark.parametrize("source", ["survey", "pass"])
+def test_unavailable_owner_can_recover_without_a_pull(watched, monkeypatch, source):
+    s, db, state = watched
+    state["names"] = {SHOP: (SHOP, 2)}
+
+    def gone(*_):
+        raise inaccessible(404)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.github, "repository", gone)
+        sweep.run(db, s)
+    assert actions(db)["first"] == "@unavailable/1"
+    state["names"][STORE] = (STORE, 1)
+    if source == "survey":
+        state["survey"] = [
+            {
+                **marked_item("issue", 5, "open", BODY),
+                "repo": STORE,
+                "url": f"https://github.com/{STORE}/issues/5",
+            }
+        ]
+    else:
+        state["passes"].append(
+            record("again", [{"repo": STORE, "pr": 1, "action": "fixed", "why": "done"}])
+        )
+    sweep.run(db, s)
+    assert actions(db)["first"] == STORE
+
+
+def test_reused_name_transferred_outside_cannot_inherit_buttons(watched):
+    s, db, state = watched
+    state.update(open=[], ended={1: "closed"}, survey=[marked_item("issue", 5, "open", BODY)])
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/recommendations/acme/shop/5/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    state["names"] = {STORE: (STORE, 1), SHOP: ("outside/shop", 3)}
+    sweep.run(db, s)
+    assert client.post("/delegate", data=old).status_code == 409
+    assert all(row["repo"] == STORE for row in client.get("/delegations").json())
+    assert actions(db) == {"first": STORE}
