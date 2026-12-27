@@ -21,7 +21,7 @@ from . import github, logs, opener, recs
 from .config import Settings
 from .ownership import Ownership
 from .recs import is_number, remember
-from .repos import DELEGATION_DAYS, named_repos, pass_names, resolve
+from .repos import DELEGATION_DAYS, UNAVAILABLE, named_repos, pass_names, resolve
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -50,7 +50,6 @@ def read_owner(
     stamp, partial = runs.now(), False
     ownership = ownership or Ownership(db, s)
     watched = {o.lower() for o in s.owners}
-    aliases = set(ownership.aliases)
     listed = {p["repo"].lower() for p in found}
     for p in found:
         try:
@@ -83,7 +82,7 @@ def read_owner(
         _store(db, p, stamp)
     # Verify missing open pulls before asking for their outcomes. Their old
     # number may already identify a different pull at the previous name.
-    active = aliases | {
+    active = {
         r["repo"].lower()
         for r in db.all(
             "SELECT repo FROM prs WHERE state = 'open' UNION SELECT repo FROM unresolved_names "
@@ -173,7 +172,10 @@ def store_pass(
     """Skip a malformed pass or one whose repository cannot yet be identified."""
     try:
         body = json.loads(rec["pass"])
-        if not all(is_number(a["pr"]) for a in body["actions"]):
+        if not all(
+            is_number(a["pr"]) and not str(a["repo"]).lower().startswith(UNAVAILABLE)
+            for a in body["actions"]
+        ):
             return False
         pass_id = str(rec.get("id") or rec["rec"])
         saved = db.one("SELECT generation FROM passes WHERE id = ?", pass_id)

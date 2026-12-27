@@ -6,6 +6,7 @@ import re
 
 from fieldkit.db import DB
 
+UNAVAILABLE = "@unavailable/"  # cannot be a GitHub owner
 DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made again
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)")
 
@@ -37,6 +38,8 @@ def repo_ids(db: DB) -> dict[str, int]:
 def matches_owner(db: DB, name: str, repo_id: int | None) -> bool:
     """A legacy button may outlive the original pull, even at an identical revision."""
     repo = db.get("renames", {}).get(name.lower(), name)
+    if repo.startswith(UNAVAILABLE):
+        return False
     if db.one("SELECT 1 FROM unresolved_names WHERE repo IN (?, ?)", name, repo):
         return False
     if repo_id is not None:
@@ -58,7 +61,16 @@ def resolve(item: dict, names: dict[str, str]) -> None:
     url = str(item.get("url") or "")
     link = GITHUB.match(url)
     if link and link[1].lower() in names:
-        item["url"] = f"https://github.com/{names[link[1].lower()]}" + url[link.end(1) :]
+        target = names[link[1].lower()]
+        item["url"] = (
+            ""
+            if target.startswith(UNAVAILABLE)
+            else f"https://github.com/{target}" + url[link.end(1) :]
+        )
+        if target.startswith(UNAVAILABLE):
+            item["_blocked"] = True
+    if str(item.get("repo") or "").startswith(UNAVAILABLE):
+        item["_blocked"] = True
 
 
 def named_repos(item: dict) -> set[str]:

@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import uuid
 
+from fieldkit import net
 from fieldkit.db import DB
 
 from . import github
 from .config import Settings
 from .recs import put_back
-from .repos import repo_ids, resolve
+from .repos import UNAVAILABLE, repo_ids, resolve
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +34,8 @@ class Ownership:
         return {
             name
             for name in names
-            if (name in self.known or name in self.aliases or name in self.failed)
+            if not name.startswith(UNAVAILABLE)
+            and (name in self.known or name in self.aliases or name in self.failed)
             and not self.check(name)
         }
 
@@ -76,58 +79,108 @@ class Ownership:
                 if not self.check(former):
                     raise ValueError("unconfirmed former owner")
 
-        previous = self.aliases.get(name, name).lower()
-        if name != target and self.known.get(previous) not in (None, repo_id):
-            raise ValueError("redirect changed identity")
+        # Follow occupied destinations by ID before moving anything. A swap closes
+        # the chain when it reaches an identity we already located in this read.
+        claims = {name: repo_id, target: repo_id}
+        locations = {repo_id: repo}
+        todo = list(claims)
+        while todo:
+            key = todo.pop()
+            displaced = self.known.get(key)
+            if displaced is None or displaced == claims[key]:
+                continue
+            self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", key)
+            self.db.run(
+                "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND state = 'open'", key
+            )
+            if displaced in locations:
+                continue
+            destination = self._locate(key, displaced)
+            locations[displaced] = destination
+            if destination.startswith(UNAVAILABLE):
+                continue
+            key = destination.lower()
+            if key in claims:
+                raise ValueError("conflicting repository locations")
+            claims[key] = displaced
+            todo.append(key)
 
-        displaced = self.known.get(target)
-        former = self.aliases.get(target)
-        moves = []
-        if displaced is not None and displaced != repo_id:
-            # Both a move and reuse may have happened since the last sweep. Do not
-            # publish delegations or accept presses until the old work has a safe home.
-            self.db.run("INSERT OR IGNORE INTO unresolved_names VALUES (?)", target)
-            location = github.repository(displaced, self._token(target))
-            former = location["repo"]
-            self._token(former)
-            destination = self.aliases.get(former.lower(), former).lower()
-            if (
-                location["repo_id"] != displaced
-                or former.lower() == target
-                or self.known.get(destination) not in (None, displaced)
-            ):
-                raise ValueError("unconfirmed former owner")
-            moves.append((target, former, displaced))
+        moves = {
+            key: locations[identity]
+            for key, identity in self.known.items()
+            if identity in locations and key != locations[identity].lower()
+        }
+        if name != target and name not in self.known and name not in self.aliases:
+            moves[name] = repo  # a redirect is the first evidence of this legacy pull's ID
+        aliases = {k: moves.get(v.lower(), v) for k, v in self.aliases.items()}
+        aliases.update((k, v) for k, v in moves.items() if not k.startswith(UNAVAILABLE))
+        retired = {}
+        for key, identity in claims.items():
+            destination = locations[identity]
+            previous = aliases.pop(key, None)
+            if previous and previous.lower() != destination.lower():
+                retired[key] = previous
+            if key != destination.lower():
+                aliases[key] = destination
 
-        # A direct read at a new name can arrive before we read the old spelling.
-        prior = {k for k, v in self.known.items() if v == repo_id and k != target}
-        if name != target and name not in self.aliases:
-            prior.add(name)
-        if former and former.lower() in prior:
-            former = None  # the original repository moved back
-        moves.extend((old, repo, repo_id) for old in prior)
-
-        # Commit the history, replay boundary and new identity together. Only update
-        # the sweep's cache after the transaction succeeds.
-        aliases = self.aliases.copy()
+        # Vacate every old key before filling any destination. History, cached
+        # decisions and replay boundaries become visible in a single commit.
         with self.db.tx() as c:
-            for old, new, identity in moves:
-                _move(c, aliases, old, new, identity)
-            if former:
-                aliases.pop(target, None)
-                c.execute("INSERT INTO reused_names (name, repo) VALUES (?, ?)", (target, former))
+            if moves:
+                _relocate(c, moves)
+            c.executemany("INSERT INTO reused_names (name, repo) VALUES (?, ?)", retired.items())
             if aliases != self.aliases:
                 c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(aliases),))
-            _remember(c, repo, repo_id)
-            c.execute("DELETE FROM unresolved_names WHERE repo IN (?, ?)", (name, target))
-            c.execute(
-                "UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL", (repo_id, repo)
-            )
-        for old, new, identity in moves:
-            self.known.pop(old.lower(), None)
-            self.known[new.lower()] = identity
-        self.known[target] = repo_id
+            for identity, destination in locations.items():
+                _remember(c, destination, identity)
+                c.execute(
+                    "UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL",
+                    (identity, destination),
+                )
+            c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(key,) for key in claims])
+        for key in moves:
+            self.known.pop(key, None)
+        self.known.update((v.lower(), k) for k, v in locations.items())
         self.aliases = aliases
+
+    def _locate(self, name: str, identity: int) -> str:
+        """An inaccessible ID keeps its history but has no actionable GitHub name."""
+        try:
+            result = github.repository(identity, self._token(name))
+        except net.StatusError as exc:
+            if exc.status not in (403, 404, 410, 451):
+                raise
+        else:
+            if result["repo_id"] != identity:
+                raise ValueError("unexpected repository identity")
+            destination = result["repo"]
+            if self.tokens.get(destination.split("/")[0].lower()):
+                return destination
+        return f"{UNAVAILABLE}{identity}"
+
+
+def _relocate(c: sqlite3.Connection, moves: dict[str, str]) -> None:
+    """Use temporary names only inside this transaction, even for cycles."""
+    cached = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
+    if cached:
+        saved = json.loads(cached[0])
+        for item in saved.get("items") or []:
+            resolve(item, moves)
+        saved["items"] = [
+            item for item in saved.get("items") or [] if not item["repo"].startswith(UNAVAILABLE)
+        ]
+        c.execute("UPDATE kv SET value = ? WHERE key = 'recommendations'", (json.dumps(saved),))
+
+    temporary = {}
+    for old, destination in moves.items():
+        key = f"@moving/{uuid.uuid4().hex}"
+        temporary[key] = destination
+        for table in ("actions", "prs", "settled", "delegations", "put_backs", "reused_names"):
+            c.execute(f"UPDATE {table} SET repo = ? WHERE repo = ?", (key, old))  # nosec B608
+        if old.startswith(UNAVAILABLE):
+            c.execute("DELETE FROM repositories WHERE repo = ?", (old,))
+    for key, destination in temporary.items():
+        _move(c, key, destination)
 
 
 def _remember(c: sqlite3.Connection, repo: str, repo_id: int) -> None:
@@ -140,22 +193,9 @@ def _remember(c: sqlite3.Connection, repo: str, repo_id: int) -> None:
     )
 
 
-def _move(c: sqlite3.Connection, names: dict, old: str, new: str, repo_id: int) -> None:
-    """Everything recorded under the old spelling follows the repository."""
-    for key, value in names.items():
-        if value.lower() == old.lower():
-            names[key] = new
-    names.pop(new.lower(), None)
-    names[old.lower()] = new
-    _remember(c, new, repo_id)
+def _move(c: sqlite3.Connection, old: str, new: str) -> None:
+    """Merge staged rows with any records already stored at their destination."""
     c.execute("UPDATE reused_names SET repo = ? WHERE repo = ?", (new, old))
-    # The survey may not refresh this time. Its cached decisions follow their repository.
-    cached = c.execute("SELECT value FROM kv WHERE key = 'recommendations'").fetchone()
-    saved = json.loads(cached[0]) if cached else {}
-    for item in saved.get("items") or []:
-        resolve(item, names)
-    if saved:
-        c.execute("UPDATE kv SET value = ? WHERE key = 'recommendations'", (json.dumps(saved),))
     c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
     c.execute(
         "INSERT INTO put_backs SELECT ?, pr, n, decision_id, time FROM put_backs WHERE repo = ? "
@@ -207,8 +247,15 @@ def _move(c: sqlite3.Connection, names: dict, old: str, new: str, repo_id: int) 
         "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
         (old, new),
     )
-    c.execute(
-        "UPDATE prs SET repo = ?, url = 'https://github.com/' || ? || '/pull/' || number "
-        "WHERE repo = ?",
-        (new, new, old),
-    )
+    if new.startswith(UNAVAILABLE):
+        c.execute(
+            "UPDATE prs SET repo = ?, url = '', checks = '', failing = '', "
+            "state = CASE WHEN state = 'open' THEN 'unavailable' ELSE state END WHERE repo = ?",
+            (new, old),
+        )
+    else:
+        c.execute(
+            "UPDATE prs SET repo = ?, url = 'https://github.com/' || ? || '/pull/' || number, "
+            "state = CASE WHEN state = 'unavailable' THEN 'open' ELSE state END WHERE repo = ?",
+            (new, new, old),
+        )

@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 import test_app
 from fastapi.testclient import TestClient
+from fieldkit import net
 from prwatch import sweep, views
 from prwatch.web import create_app
 from test_app import BODY, found, marked_item, record
@@ -255,3 +256,105 @@ def test_a_failed_pull_read_clears_checks_without_overwriting_a_known_pull(env):
     sweep.run(db, s)
     row = db.one("SELECT title, checks, repo_id FROM prs WHERE number = 1")
     assert tuple(row) == (found(1)["title"], "", 1)
+
+
+@pytest.mark.parametrize("reason", [404, 403, "unwatched"])
+def test_inaccessible_owner_preserves_history_without_blocking_the_replacement(
+    watched, monkeypatch, reason
+):
+    s, db, state = watched
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    metadata = sweep.github.repository
+
+    def lookup(repo, token):
+        if repo != 1:
+            return metadata(repo, token)
+        if reason == "unwatched":
+            return {"repo": "outside/shop", "repo_id": 1}
+        error = net.StatusError("not accessible")
+        error.status = reason
+        raise error
+
+    monkeypatch.setattr(sweep.github, "repository", lookup)
+    state["names"] = {SHOP: (SHOP, 2)}
+    state["passes"].append(published("second", "03"))
+    issue = marked_item("issue", 5, "open", BODY)
+    state["survey"] = [
+        issue,
+        {**issue, "repo": STORE, "url": f"https://github.com/{STORE}/issues/5"},
+    ]
+    for _ in range(2):
+        db.put("logs_read_at", 0)
+        sweep.run(db, s)
+        assert actions(db) == {"first": "@unavailable/1", "second": SHOP}
+        assert [(r["repo"], r["repo_id"]) for r in views.open_prs(db)] == [(SHOP, 2)]
+        assert db.get("logs_read_at", 0) > 0
+        assert {i["repo"] for i in db.get("recommendations", {})["items"]} == {SHOP, STORE}
+        assert client.get("/delegations").json() == []
+        assert client.post("/delegate", data=old).status_code == 409
+        report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='first'"))
+        [item] = report["needs_you"]
+        assert not item.get("url") and not views.target(item)
+    [current] = forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=current).status_code == 303
+    # A later direct read of the original ID restores just its own records.
+    state["names"][STORE] = (STORE, 1)
+    state["open"].append({**found(1), "repo": STORE, "url": f"https://github.com/{STORE}/pull/1"})
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "second": SHOP}
+    assert {r["repo"] for r in client.get("/delegations").json()} == {SHOP, STORE}
+
+
+@pytest.mark.parametrize("repos", [(SHOP, STORE), (STORE, SHOP), (SHOP, STORE, MARKET)])
+def test_a_swap_or_longer_cycle_moves_the_whole_history_in_one_sweep(watched, repos):
+    s, db, state = watched
+    ids = {SHOP: 1, STORE: 2, MARKET: 3}
+    state["open"] = []
+    for repo in repos:
+        state["names"][repo] = (repo, ids[repo])
+        state["open"].append({**found(1), "repo": repo, "url": f"https://github.com/{repo}/pull/1"})
+        act = {"repo": repo, "pr": 1, "action": "left", "why": "before"}
+        state["passes"].append(record(repo, [act]))
+    sweep.run(db, s)
+    moved = dict(zip(repos, repos[1:] + repos[:1]))
+    state["names"] = {dest: (dest, ids[src]) for src, dest in moved.items()}
+    state["passes"].append(published("fresh", "03"))
+    for _ in range(2):
+        sweep.run(db, s)
+        assert actions(db) == {**moved, "first": moved[SHOP], "fresh": SHOP}
+        assert {r["repo"]: r["repo_id"] for r in views.open_prs(db)} == {
+            dest: ids[src] for src, dest in moved.items()
+        }
+        assert db.get("renames", {}) == {}
+        assert len(db.all("SELECT * FROM reused_names")) == len(repos)
+        assert not db.one("SELECT * FROM unresolved_names")
+
+
+def test_reused_name_now_redirects_to_another_identity(watched):
+    s, db, state = watched
+    state.update(open=[], ended={1: "closed"}, survey=[marked_item("issue", 5, "open", BODY)])
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/recommendations/acme/shop/5/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    state["names"] = {STORE: (STORE, 1), SHOP: (MARKET, 3), MARKET: (MARKET, 3)}
+    state["passes"].append(published("second", "03"))
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "second": MARKET}
+    assert db.get("renames", {}) == {SHOP: MARKET}
+    assert client.post("/delegate", data=old).status_code == 409
+    assert all(row["repo"] == STORE for row in client.get("/delegations").json())
+    [fresh] = forms(client, "/recommendations/acme/market/5/1")
+    assert fresh["repo_id"] == "3"
+
+
+def test_unreadable_dormant_alias_does_not_mark_an_account_partial(renamed):
+    s, db, state = renamed
+    state["names"] = {}
+    run = sweep.run(db, s)
+    assert not state["reads"]
+    assert not db.one("SELECT partial FROM run_sources WHERE run_id=? AND name='github:acme'", run)[
+        "partial"
+    ]

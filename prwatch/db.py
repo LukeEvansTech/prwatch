@@ -9,7 +9,7 @@ from fieldkit import runs
 from fieldkit.db import DB, KV, add_column
 
 SCHEMA = runs.SCHEMA + KV + """
--- Every pull request ever seen, open or not. state: open, merged, closed.
+-- Every pull request ever seen, open or not. state: open, merged, closed, unavailable.
 CREATE TABLE IF NOT EXISTS prs (
     repo TEXT NOT NULL COLLATE NOCASE,  -- GitHub names ignore case
     number INTEGER NOT NULL,
