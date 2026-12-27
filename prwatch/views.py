@@ -24,7 +24,7 @@ from .recs import (
     rec_target,
     recommendations,
 )
-from .repos import pass_names, repo_ids, resolve
+from .repos import matches_owner, pass_names, repo_ids, resolve
 
 # What a read counts: every record it took in (pull requests, the loop's runs, lessons).
 ITEMS = ("record", "records")
@@ -316,18 +316,10 @@ def hand_over(
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     with db.tx() as c:
         c.execute("BEGIN IMMEDIATE")
+        if not matches_owner(db, repo, repo_id):
+            raise refused(409, STALE)
         renames = db.get("renames", {})
-        name = repo
-        repo = renames.get(name.lower(), name)
-        if repo_id is not None and repo_ids(db).get(repo.lower()) != repo_id:
-            raise refused(409, STALE)
-        # An old button can outlive the original pull. Even an identical revision
-        # on the only open pull cannot tell which owner the person saw.
-        if (
-            repo_id is None
-            and c.execute("SELECT 1 FROM reused_names WHERE name = ? LIMIT 1", (name,)).fetchone()
-        ):
-            raise refused(409, STALE)
+        repo = renames.get(repo.lower(), repo)
         sends = delegable(db, s, renames).get((repo.lower(), number, key))
         if not sends:
             if entry:

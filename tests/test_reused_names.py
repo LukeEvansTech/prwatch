@@ -1,5 +1,8 @@
 """A repository can take a name that previously belonged to another one."""
 
+from dataclasses import replace
+
+import pytest
 import test_app
 from fastapi.testclient import TestClient
 from prwatch import config, sweep, views
@@ -142,3 +145,159 @@ def test_old_phone_button_stays_stale_after_the_original_pull_closes(env):
     assert client.post("/api/v1/delegate", json=legacy).status_code == 409
     assert client.get("/delegations").json() == []
     assert client.post("/api/v1/delegate", json={**legacy, "repo_id": 2}).status_code == 200
+
+
+@pytest.fixture
+def renamed(env):
+    s, db, state = env
+    act = {"repo": "acme/shop", "pr": 1, "action": "fixed", "why": "original"}
+    state["passes"] = [record("old", [act])]
+    sweep.run(db, s)
+    state["renamed"] = "acme/store"
+    state["open"] = [{**found(n), "repo": "acme/store"} for n in (1, 2)]
+    sweep.run(db, s)
+    del state["renamed"]
+    assert db.get("renames", {}) == {"acme/shop": "acme/store"}
+    return s, db, state
+
+
+@pytest.mark.parametrize("source", ["survey", "pass"])
+def test_reuse_with_no_open_pulls_at_the_old_name(renamed, monkeypatch, source):
+    s, db, state = renamed
+    calls = []
+
+    def metadata(path, token):
+        calls.append(path)
+        assert token == s.token("acme")
+        return {"full_name": "acme/shop", "id": 2}
+
+    monkeypatch.setattr(sweep.github, "_get", metadata)
+    if source == "survey":
+        s = replace(s, recommend="survey")
+        issue = marked_item("issue", 5, "open", BODY)
+        monkeypatch.setattr(sweep.github, "marked", lambda *_: [issue])
+        page = "/recommendations/acme/shop/5/1"
+    else:
+        act = {"repo": "acme/shop", "pr": 1, "action": "left", "why": "second"}
+        need = {"url": found(1)["url"], "key": "plan", "title": "New plan"}
+        new = record("new", [act], {"needs_you": [need]})
+        new["_time"] = "2026-01-03T06:00:00Z"
+        state["passes"].append(new)
+        page = "/"
+    sweep.run(db, s)
+    assert calls == ["repos/acme/shop"]
+    assert not db.one("SELECT 1 FROM prs WHERE repo = 'acme/shop'")
+    assert db.one("SELECT repo FROM actions WHERE pass_id = 'old'")["repo"] == "acme/store"
+    if source == "pass":
+        assert db.one("SELECT repo FROM actions WHERE pass_id = 'new'")["repo"] == "acme/shop"
+    client = TestClient(create_app(s, open_db(db.path)), follow_redirects=False)
+    [button] = forms(client, page)
+    assert (button["repo"], button["repo_id"]) == ("acme/shop", "2")
+    assert client.post("/delegate", data=button).status_code == 303
+    assert client.get("/delegations").json()[0]["repo"] == "acme/shop"
+
+
+def test_an_unreadable_alias_does_not_bind_a_new_pass_until_confirmed(renamed, monkeypatch):
+    s, db, state = renamed
+    act = {"repo": "acme/shop", "pr": 2, "action": "left", "why": "waiting"}
+    state["passes"].append(record("new", [act]))
+
+    def unavailable(*_):
+        raise TimeoutError("GitHub down")
+
+    monkeypatch.setattr(sweep.github, "_get", unavailable)
+    sweep.run(db, s)
+    assert not db.one("SELECT 1 FROM actions WHERE pass_id = 'new'")
+    assert db.get("renames", {}) == {"acme/shop": "acme/store"}
+    monkeypatch.setattr(sweep.github, "_get", lambda *_: {"full_name": "acme/store", "id": 1})
+    sweep.run(db, s)
+    assert db.one("SELECT repo FROM actions WHERE pass_id = 'new'")["repo"] == "acme/store"
+
+
+def test_a_direct_pull_identifies_the_current_owner_among_mixed_histories(env):
+    s, db, state = env
+    sweep.run(db, s)
+    db.run("UPDATE prs SET state = 'closed'")
+    state["ids"] = {"acme/shop": 2}
+    state["open"] = [{**found(1), "repo": "acme/store"}, found(9)]
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [button] = forms(client, "/pr/acme/shop/9")
+    assert button["repo_id"] == "2"
+    legacy = {"repo": "acme/shop", "pr": 9, "key": "pr"}
+    assert client.post("/api/v1/delegate", json=legacy).status_code == 409
+    assert client.post("/delegate", data={**button, "repo_id": "1"}).status_code == 409
+    assert client.post("/delegate", data=button).status_code == 303
+
+
+def test_last_pull_closes_as_another_repository_takes_the_old_name(renamed, monkeypatch):
+    s, db, state = renamed
+    state["ids"] = {"acme/depot": 2}
+    state["open"].append({**found(9), "repo": "acme/depot"})
+    monkeypatch.setattr(sweep.github, "_get", lambda *_: {"full_name": "acme/store", "id": 1})
+    sweep.run(db, s)
+    state["open"].pop()
+    state["ended"][9] = "closed"
+    pull = sweep.github.pull
+
+    def moved(repo, number, token):
+        row = pull(repo, number, token)
+        return {**row, "repo": "acme/shop"} if repo == "acme/depot" else row
+
+    monkeypatch.setattr(sweep.github, "pull", moved)
+    monkeypatch.setattr(sweep.github, "_get", lambda *_: {"full_name": "acme/shop", "id": 2})
+    for _ in range(2):
+        sweep.run(db, s)
+        assert db.get("renames", {}) == {"acme/depot": "acme/shop"}
+        assert db.one("SELECT repo FROM actions WHERE pass_id = 'old'")["repo"] == "acme/store"
+        row = db.one("SELECT repo, repo_id, state FROM prs WHERE number = 9")
+        assert tuple(row) == ("acme/shop", 2, "closed")
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_old_alias_with_no_reliable_identity_waits_for_confirmation(renamed, mixed):
+    s, db, state = renamed
+    # Upgrade with no direct repository reads and incomplete or conflicting pull history.
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET state = 'closed', repo_id = CASE WHEN ? THEN number END", mixed)
+    state["ids"] = {"acme/shop": 3}
+    state["open"] = [found(9)]
+    act = {"repo": "acme/shop", "pr": 9, "action": "left", "why": "new owner"}
+    state["passes"].append(record("new", [act]))
+    sweep.run(db, s)
+    assert db.get("renames", {}) == {"acme/shop": "acme/store"}
+    assert not db.one("SELECT 1 FROM actions WHERE pass_id = 'new'")
+    state["open"].insert(0, {**found(1), "repo": "acme/store"})
+    sweep.run(db, s)
+    assert db.one("SELECT repo FROM actions WHERE pass_id = 'new'")["repo"] == "acme/shop"
+
+
+def test_unwatched_alias_allows_replays_and_other_accounts_to_progress(renamed, monkeypatch):
+    s, db, state = renamed
+    s = replace(s, owners=("other",), tokens={"other": "t" * 8})
+    state["open"] = []
+    # A different alias on the watched account failed but no new pass depends on it.
+    db.put("renames", {**db.get("renames", {}), "other/fruits": "other/market"})
+
+    def metadata(path, token):
+        if path != "repos/other/fruits" or token != s.token("other"):
+            pytest.fail("unwatched account")
+        raise TimeoutError("GitHub down")
+
+    monkeypatch.setattr(sweep.github, "_get", metadata)
+    act = {"repo": "other/mall", "pr": 3, "action": "left", "why": "new item"}
+    state["passes"].append(record("other", [act]))
+    for pending in (False, True):
+        if pending:
+            state["passes"].append(record("unknown", [{**act, "repo": "acme/shop"}]))
+        db.put("logs_read_at", 0)
+        run = sweep.run(db, s)
+        logs = db.one(
+            "SELECT count, partial FROM run_sources WHERE run_id = ? AND name = 'loop records'", run
+        )
+        assert tuple(logs) == (2, pending)
+        assert db.get("logs_read_at", 0) > 0
+        assert {r["pass_id"]: r["repo"] for r in db.all("SELECT * FROM actions")} == {
+            "old": "acme/store",
+            "other": "other/mall",
+        }

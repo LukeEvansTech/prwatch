@@ -28,7 +28,7 @@ DONE = "Done"
 PUT_BACK = "Put back"
 MARKED = "Marked done."
 NOT_A_DECISION = "That is not a decision listed now."
-DONE_BODY = "Send repo, pr, n and decision_id."
+DONE_BODY = "Send repo, pr, n, decision_id and the repo_id if shown."
 CHANGED = "This decision has changed. Reload it before marking it done or putting it back."
 REVIEW = "An earlier Done mark could not be verified. Review this decision."
 
@@ -171,6 +171,7 @@ def done_json(i: dict, d: dict) -> dict | None:
         return None
     return {
         "repo": i["repo"],
+        **({"repo_id": i["repo_id"]} if i.get("repo_id") else {}),
         "pr": i["number"],
         "n": d["n"],
         "decision_id": d["decision_id"],

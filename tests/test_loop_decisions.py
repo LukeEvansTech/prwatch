@@ -350,7 +350,9 @@ def test_renamed_survey_keeps_withdrawal_and_removes_obsolete_delegation(survey,
         "last_seen) VALUES ('acme/shop', 1, 'test', 'me', '', '', '', 'open', '', '')"
     )
     monkeypatch.setattr(
-        sweep.github, "pull", lambda *a: {"repo": "acme/store", "state": "open", "head_sha": "1"}
+        sweep.github,
+        "pull",
+        lambda *a: {"repo": "acme/store", "repo_id": 1, "state": "open", "head_sha": "1"},
     )
     sweep.read_owner(db, s, "acme")
     item["body"] = BODY.replace("## 1.", "## 2.")

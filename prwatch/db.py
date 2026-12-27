@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS prs (
 );
 CREATE INDEX IF NOT EXISTS prs_state ON prs (state);
 CREATE INDEX IF NOT EXISTS prs_open_order ON prs (created, repo, number) WHERE state = 'open';
+-- The repository GitHub last identified at a name, even with no open pull requests.
+-- Older pulls at the same name may still belong to a different repository.
+CREATE TABLE IF NOT EXISTS repositories (
+    repo TEXT PRIMARY KEY COLLATE NOCASE,
+    repo_id INTEGER NOT NULL,
+    reused INTEGER NOT NULL DEFAULT 0
+);
 -- One row per pass of the loop: what it published. id is the loop's run id.
 CREATE TABLE IF NOT EXISTS passes (
     id TEXT PRIMARY KEY,

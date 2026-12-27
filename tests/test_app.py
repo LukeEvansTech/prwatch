@@ -81,6 +81,12 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sweep.github, "open_prs", open_prs)
     monkeypatch.setattr(sweep.github, "pull", pull)
+
+    def metadata(path, token):
+        repo = path.removeprefix("repos/")
+        return {"full_name": state.get("renamed", repo), "id": state.get("ids", {}).get(repo, 1)}
+
+    monkeypatch.setattr(sweep.github, "_get", metadata)
     monkeypatch.setattr(sweep.github, "checks", lambda *a: ("green", ""))
     monkeypatch.setattr(sweep.logs, "passes", logs_or_fail("passes"))
     monkeypatch.setattr(sweep.logs, "loop_runs", logs_or_fail("runs"))

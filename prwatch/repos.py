@@ -21,14 +21,30 @@ def pass_names(db: DB, generation: int) -> dict[str, str]:
 
 
 def repo_ids(db: DB) -> dict[str, int]:
-    """Only names with one known GitHub identity."""
-    return {
+    """Use direct reads first. On upgrade only unambiguous pull histories identify a name."""
+    known = {
         r["repo"].lower(): r["repo_id"]
         for r in db.all(
             "SELECT repo, MIN(repo_id) repo_id FROM prs WHERE repo_id IS NOT NULL "
             "GROUP BY repo HAVING MIN(repo_id) = MAX(repo_id)"
         )
     }
+    known.update({r["repo"].lower(): r["repo_id"] for r in db.all("SELECT * FROM repositories")})
+    return known
+
+
+def matches_owner(db: DB, name: str, repo_id: int | None) -> bool:
+    """A legacy button may outlive the original pull, even at an identical revision."""
+    repo = db.get("renames", {}).get(name.lower(), name)
+    if repo_id is not None:
+        return repo_ids(db).get(repo.lower()) == repo_id
+    return not db.one(
+        "SELECT 1 FROM reused_names WHERE name IN (?1, ?2) "
+        "UNION ALL SELECT 1 FROM repositories WHERE repo IN (?1, ?2) AND reused "
+        "UNION ALL SELECT 1 FROM prs WHERE repo = ?2 GROUP BY repo HAVING MIN(repo_id) != MAX(repo_id) LIMIT 1",
+        name,
+        repo,
+    )
 
 
 def resolve(item: dict, names: dict[str, str]) -> None:
@@ -42,7 +58,9 @@ def resolve(item: dict, names: dict[str, str]) -> None:
         item["url"] = f"https://github.com/{names[link[1].lower()]}" + url[link.end(1) :]
 
 
-def mentions(item: dict, names: set[str]) -> bool:
+def named_repos(item: dict) -> set[str]:
     """A report may identify a repository by its link alone."""
-    link = GITHUB.match(str(item.get("url") or ""))
-    return str(item.get("repo") or "").lower() in names or bool(link and link[1].lower() in names)
+    names = {str(item["repo"]).lower()} if item.get("repo") else set()
+    if link := GITHUB.match(str(item.get("url") or "")):
+        names.add(link[1].lower())
+    return names

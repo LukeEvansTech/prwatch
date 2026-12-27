@@ -49,6 +49,7 @@ from .recs import (
     whole_issue,
     withdraw_ambiguous,
 )
+from .repos import matches_owner
 from .views import (
     ACTION_TONES,
     ACTIONS,
@@ -367,6 +368,14 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             "Recommendation not found", "Open Recommendations", "/recommendations"
         )
 
+    def form_repo_id(form: dict, message: str) -> int | None:
+        value = form.get("repo_id")
+        if value is None:
+            return None
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 2**63 - 1:
+            raise HTTPException(400, message)
+        return int(value)
+
     @app.post("/delegate")
     async def delegate(request: Request):
         form = {k: v[-1] for k, v in parse_qs((await request.body()).decode("utf-8")).items()}
@@ -376,9 +385,6 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         repo, number, key = handed(
             form.get("repo", ""), form.get("pr", "0"), form.get("key", ""), revision, entry
         )
-        repo_id = form.get("repo_id")
-        if repo_id is not None and not re.fullmatch(r"[1-9][0-9]{0,18}", repo_id):
-            raise HTTPException(400, NOT_HANDED)
         hand_over(
             db,
             s,
@@ -388,15 +394,25 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             phone=False,
             revision=revision,
             entry=entry,
-            repo_id=int(repo_id) if repo_id else None,
+            repo_id=form_repo_id(form, NOT_HANDED),
         )
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 
-    def settle(repo: str, number: int, n: int, decision_id: str, undo: bool = False) -> None:
+    def settle(
+        repo: str,
+        number: int,
+        n: int,
+        decision_id: str,
+        *,
+        undo: bool = False,
+        repo_id: int | None = None,
+    ) -> None:
         """Validate the displayed section and write against the same survey snapshot."""
         with db.tx() as c:
             c.execute("BEGIN IMMEDIATE")
+            if not matches_owner(db, repo, repo_id):
+                raise HTTPException(409, CHANGED)
             found = current_sections(c, repo, number, n) if s.recommend else []
             if not found:
                 raise HTTPException(404, NOT_A_DECISION)
@@ -422,6 +438,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             int(n),
             form.get("decision_id", ""),
             undo=form.get("undo") == "1",
+            repo_id=form_repo_id(form, NOT_A_DECISION),
         )
         back = form.get("back", "/recommendations")
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back

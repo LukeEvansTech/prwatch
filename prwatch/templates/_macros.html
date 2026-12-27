@@ -88,6 +88,7 @@
   <input type="hidden" name="repo" value="{{ i['repo'] }}">
   <input type="hidden" name="pr" value="{{ i['number'] }}">
   <input type="hidden" name="n" value="{{ d['n'] }}">
+  {% if i.get("repo_id") %}<input type="hidden" name="repo_id" value="{{ i['repo_id'] }}">{% endif %}
   <input type="hidden" name="decision_id" value="{{ d['decision_id'] }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if d["done"] %}<input type="hidden" name="undo" value="1">{% endif %}

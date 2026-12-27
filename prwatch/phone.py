@@ -118,6 +118,15 @@ def report_json(
     }
 
 
+def _repo_id(body: dict, message: str) -> int | None:
+    if "repo_id" not in body:
+        return None
+    value = body["repo_id"]
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 2**63:
+        raise api.Problem(400, message)
+    return value
+
+
 def mount(app: FastAPI, db: DB, s: Settings) -> None:
     api.mount(
         app,
@@ -345,10 +354,6 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
         ):
             raise api.Problem(400, BODY)
-        if "repo_id" in body:
-            value = body["repo_id"]
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise api.Problem(400, BODY)
         revision, entry = body.get("revision"), body.get("entry_id")
         repo, number, key = handed(body["repo"], str(body["pr"]), body["key"], revision, entry)
         when = hand_over(
@@ -360,7 +365,7 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             phone=True,
             revision=revision,
             entry=entry,
-            repo_id=body.get("repo_id"),
+            repo_id=_repo_id(body, BODY),
         )
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
@@ -371,7 +376,12 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             body = json.loads(await request.body())
         except ValueError as exc:
             raise api.Problem(400, DONE_BODY) from exc
-        if not isinstance(body, dict) or set(body) != {"repo", "pr", "n", "decision_id"}:
+        if not isinstance(body, dict) or set(body) - {"repo_id"} != {
+            "repo",
+            "pr",
+            "n",
+            "decision_id",
+        }:
             raise api.Problem(400, DONE_BODY)
         if (
             not isinstance(body["decision_id"], str)
@@ -381,7 +391,13 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
         ):
             raise api.Problem(400, DONE_BODY)
         try:
-            app.state.settle(body["repo"], body["pr"], body["n"], body["decision_id"])
+            app.state.settle(
+                body["repo"],
+                body["pr"],
+                body["n"],
+                body["decision_id"],
+                repo_id=_repo_id(body, DONE_BODY),
+            )
         except HTTPException as exc:
             raise api.Problem(exc.status_code, exc.detail) from exc
         return {"message": MARKED}

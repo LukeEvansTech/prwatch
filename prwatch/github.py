@@ -127,6 +127,12 @@ def marked(owner: str, mark: str, token: str) -> list[dict]:
     return out
 
 
+def repository(repo: str, token: str) -> dict:
+    """The name and identity GitHub answers for, including after a redirect."""
+    data = _get(f"repos/{repo}", token)
+    return {"repo": data["full_name"], "repo_id": int(data["id"])}
+
+
 def pull(repo: str, number: int, token: str) -> dict:
     """One pull request: its head, whether it merges cleanly, and how it ended if it has."""
     p = _get(f"repos/{repo}/pulls/{number}", token)
