@@ -65,6 +65,9 @@ def test_a_recommendations_key_names_its_issue_and_a_link_has_to_agree():
     assert views.target({**need, "url": issue + "105"}) == sent
     assert views.target({**need, "url": issue + "106"}) is None
     assert views.target({**need, "url": "https://github.com/acme/shop/actions"}) is None
+    assert views.target({**need, "pr": 105, "url": issue + "105"}) == sent
+    for key in ("rec-105", "rec-105-2"):
+        assert views.target({**need, "key": key, "pr": 106, "url": issue + "106"}) is None
     # Handed on as a pull request of its own, the entry is about that pull request.
     pull = {"pr": 9, "url": "https://github.com/acme/shop/pull/9"}
     assert views.target({**need, **pull}) == {"repo": "acme/shop", "pr": 9, "key": "rec-105-2"}

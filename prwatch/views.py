@@ -141,11 +141,13 @@ def target(item: dict) -> dict | None:
     pull = link if link and link[2] == "pull" else None
     report = re.fullmatch(r"rec-(\d{1,7})(?:-(\d{1,3}))?", key)
     needs_link = True
-    if report and REPO.fullmatch(repo) and not pull and int(report[1]) > 0:
-        if not named or pr == int(report[1]):
-            # Unlike generic needs, the report key names the issue even without a pr field.
-            pr, named, needs_link = int(report[1]), True, False
-            key = f"rec-{int(report[2])}" if report[2] else "rec"
+    if report and REPO.fullmatch(repo) and not pull:
+        issue = int(report[1])
+        if not issue or (pr is not None and (not named or pr != issue)):
+            return None
+        # Unlike generic needs, the report key names the issue even without a pr field.
+        pr, named, needs_link = issue, True, False
+        key = f"rec-{int(report[2])}" if report[2] else "rec"
     if named and (url or needs_link):
         if not link or (link[1].lower(), int(link[3])) != (repo.lower(), pr):
             return None
