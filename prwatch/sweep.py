@@ -208,6 +208,8 @@ def store_pass(db: DB, rec: dict) -> bool:
         if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
             return False
         for item in lists[0] + lists[1]:  # the buttons under a need or a major
+            if item.get("pr") is not None and not is_number(item["pr"]):
+                return False
             buttons = item.get("actions") or []
             if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
                 return False

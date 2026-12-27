@@ -111,3 +111,18 @@ def test_a_press_for_a_pull_request_that_is_not_listed_is_refused(made):
             form["entry_id"] = views.entry_id(need)
         assert client.post("/delegate", data=form).status_code == status, form
     assert db.one("SELECT COUNT(*) n FROM delegations")["n"] == 2
+
+
+@pytest.mark.parametrize("number", [True, 0, 10_000_000, 2**64])
+def test_report_numbers_are_checked_on_write_and_on_the_phone(made, number):
+    s, db = made
+    for group in ("needs_you", "majors"):
+        report = {group: [{"pr": number}]}
+        assert not sweep.store_pass(db, record("bad", report=report))
+    valid = {"majors": [{}, {"pr": None}, {"pr": 7}]}
+    assert sweep.store_pass(db, record("good", report=valid))
+    # Reports kept before the number check remain readable.
+    old = {"majors": [{"pr": number}, *valid["majors"]]}
+    db.run("UPDATE passes SET report = ?", json.dumps(old))
+    majors = TestClient(create_app(s, db)).get("/api/v1/needs").json()["majors"]
+    assert [m["pr"] for m in majors] == [None, None, None, 7]

@@ -25,6 +25,7 @@ from .recs import (
     WHAT,
     delegated_text,
     done_json,
+    is_number,
     label_word,
     outcome,
     raised,
@@ -99,7 +100,7 @@ def report_json(
         "majors": [
             {
                 "repo": str(m.get("repo") or ""),
-                "pr": m.get("pr") if isinstance(m.get("pr"), int) else None,
+                "pr": m.get("pr") if is_number(m.get("pr")) else None,
                 "url": github_url(m.get("url")) or None,
                 "package": str(m.get("package") or ""),
                 "from": str(m.get("from") or ""),
