@@ -17,7 +17,7 @@ from typing import Callable
 from fieldkit import notify, runs
 from fieldkit.db import DB
 
-from . import github, logs, opener
+from . import github, logs, opener, recs
 from .config import Settings
 from .recs import is_number, remember
 
@@ -308,6 +308,9 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
         items += github.marked(owner, s.recommend, s.token(owner))
     renames = db.get("renames", {})
     items = [{**i, "repo": renames.get(i["repo"].lower(), i["repo"])} for i in items]
+    for i in items:
+        if i["kind"] == "pr":
+            i["sources"] = recs.sources(i.get("body") or "", i["repo"])
     with db.tx() as c:
         c.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",

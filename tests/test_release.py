@@ -46,8 +46,8 @@ def call(tmp_path, answer, *args, created=""):
     return done, asked.read_text(encoding="utf-8")
 
 
-def pull(url, commit=HEAD, cross=False):
-    return {"url": url, "headRefOid": commit, "isCrossRepository": cross}
+def pull(url, commit=HEAD, cross=False, base="main"):
+    return {"url": url, "headRefOid": commit, "isCrossRepository": cross, "baseRefName": base}
 
 
 def release(tmp_path, answer, **more):
@@ -56,21 +56,29 @@ def release(tmp_path, answer, **more):
 
 
 def test_the_pull_request_a_run_before_opened_is_found_again(tmp_path):
-    listed = [pull("other-repo", cross=True), pull("other-commit", OTHER), pull("own")]
+    listed = [pull("other-repo", OTHER, cross=True), pull("other-base", base="next"), pull("own")]
     done, asked = release(tmp_path, listed)
     assert (done.returncode, done.stdout) == (0, "own\n")
+    assert f"pr list --base main --head {BRANCH}" in asked
     assert "pr create" not in asked
 
 
 def test_without_its_own_pull_request_it_opens_one(tmp_path):
-    for listed in ([], [pull("other-repo", cross=True)], [pull("other-commit", OTHER)]):
+    for listed in ([], [pull("other-repo", cross=True)], [pull("other-base", base="next")]):
         done, asked = release(tmp_path, listed, created="new")
         assert (done.returncode, done.stdout) == (0, "new\n")
         assert f"pr create --base main --head {BRANCH}" in asked
 
 
+def test_it_stops_when_the_release_commit_differs(tmp_path):
+    done, asked = release(tmp_path, [pull("other-commit", OTHER)], created="new")
+    assert done.returncode == 1 and not done.stdout.strip()
+    assert "release commit differs" in done.stderr
+    assert "pr create" not in asked
+
+
 def test_it_stops_when_none_can_be_opened(tmp_path):
-    done, _ = release(tmp_path, [pull("other-commit", OTHER)])
+    done, _ = release(tmp_path, [])
     assert done.returncode == 1 and not done.stdout.strip()
     assert "none could be opened" in done.stderr
 

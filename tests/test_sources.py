@@ -127,4 +127,28 @@ def test_a_page_reads_a_text_again_only_after_it_changed(survey, monkeypatch):
     sweep.read_recommendations(db, s)
     asked.clear()
     assert ">From bo/ops #78</a>" in client.get("/recommendations").text
-    assert asked == ["sources"]
+    assert not asked
+
+
+def test_page_and_phone_use_saved_sources_for_a_large_survey(survey, monkeypatch):
+    s, db, items = survey
+    items.extend(item("pr", n, f"{n} [upstream]({URL})") for n in range(1, 2002))
+    items.append(item("pr", 2002, "No links"))
+    sweep.read_recommendations(db, s)
+    saved = db.get("recommendations", {})["items"]
+    assert saved[0]["sources"][0]["url"] == URL
+    assert saved[-1]["sources"] == []
+
+    def unexpected(*_args):
+        pytest.fail("The survey already has the sources")
+
+    monkeypatch.setattr(recs, "sources", unexpected)
+    client = TestClient(create_app(s, db))
+    for _ in range(2):
+        assert client.get("/recommendations").text.count(f'href="{URL}"') == 2001
+        waiting = client.get("/api/v1/recommendations").json()["waiting"]
+        assert waiting[0]["sources"][0]["url"] == URL
+        assert waiting[-1]["sources"] == []
+
+    db.put("recommendations", {"items": items[:1]})  # a survey from before the upgrade
+    assert recs.recommendations(db)["open"][0]["sources"] == []

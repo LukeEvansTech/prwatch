@@ -157,21 +157,30 @@ def target(item: dict) -> dict | None:
 
 
 def entry_id(item: dict) -> str:
-    """The fingerprint of a report's entry as shown: its title, its reason and the addresses of
-    its links. Runs of spaces and the order of the links do not count."""
-    links = [item.get("url")] + [b.get("url") for b in item.get("actions") or []]
+    """Keep each action with its own link and role, independent of button order."""
     words = [" ".join(str(item.get(k) or "").split()) for k in ("title", "why")]
-    return fingerprint(json.dumps([*words, sorted({github_url(u) for u in links} - {""})]))
+    actions = sorted(
+        (" ".join(str(b.get("label") or "Open").split()), url, bool(b.get("primary")))
+        for b in item.get("actions") or []
+        if (url := github_url(b.get("url")))
+    )
+    shown = [*words, github_url(item.get("url")), actions, str(item.get("command") or "")]
+    if "plan_id" in item:
+        shown.append(item["plan_id"])
+    return fingerprint(json.dumps(shown))
 
 
 def need_target(db: DB, item: dict, configured: bool) -> dict | None:
     """``target`` with what the page shows of the entry: the stored revision of what it is about
-    (a pull request's head commit, a survey section's decision_id, or "") and its entry_id."""
+    (a head commit, a survey fingerprint, or "") and its entry_id."""
     t = target(item)
-    return t and {**t, "revision": _revision(db, t, configured), "entry_id": entry_id(item)}
+    if not t or (revision := _revision(db, t, configured)) is None:
+        return None
+    return {**t, "revision": revision, "entry_id": entry_id(item)}
 
 
-def _revision(db: DB, t: dict, configured: bool) -> str:
+def _revision(db: DB, t: dict, configured: bool) -> str | None:
+    """None for a known issue without this pending decision, empty for an unknown revision."""
     if not t["repo"]:
         return ""
     renames = db.get("renames", {})
@@ -182,10 +191,22 @@ def _revision(db: DB, t: dict, configured: bool) -> str:
     repo, number, _ = address(t)
     if row := db.one("SELECT head_sha FROM prs WHERE repo = ? AND number = ?", repo, number):
         return row["head_sha"]
-    for i in recommendations(db, configured)["waiting"]:
-        for d in i["decisions"]:
+    if not re.fullmatch(r"rec(?:-\d{1,3})?", t["key"]):
+        return ""
+    survey = recommendations(db, configured)
+    for i in survey["waiting"] + survey["done"]:
+        if i["kind"] != "issue" or i["number"] != number:
+            continue
+        if renames.get(i["repo"].lower(), i["repo"]).lower() != repo:
+            continue
+        if i["state"] != "open":
+            return None
+        for d in i["decisions"] or [None]:
+            if d and d["done"]:
+                continue
             if (section := rec_target(i, d)) and address(section) == address(t):
                 return section["revision"]
+        return None
     return ""
 
 
@@ -242,20 +263,27 @@ def handed(repo: str, number: str, key: str, *shown: str | None) -> tuple[str, i
 
 def delegable(db: DB, s: Settings, renames: dict) -> dict[tuple[str, int, str], list]:
     """Every item listed now, with the (revision, entry_id) each of its buttons sends.
-    A report cannot reinstate a delegation the current survey has withdrawn."""
+    None for the revision means there is no comparison. A report about a survey
+    with no matching record requires an empty revision."""
 
     def address(repo: str, number: int, key: str) -> tuple[str, int, str]:
         return renames.get(repo.lower(), repo).lower(), number, key
 
     report, _ = latest_report(db, bool(s.recommend))
-    found = [need_target(db, n, bool(s.recommend)) for n in report.get("needs_you") or []]
+    found: list[dict | None] = []
+    for n in report.get("needs_you") or []:
+        if t := need_target(db, n, bool(s.recommend)):
+            # An issue key shortens to rec or rec-n. A pull link retains its report key.
+            t["survey"] = t["key"].startswith("rec") and t["key"] != n.get("key")
+            found.append(t)
     found += [pr_target(r) for r in open_prs(db)]
     for i in recommendations(db, bool(s.recommend))["waiting"]:
         found += [rec_target(i, d) for d in i["decisions"] or [None] if not (d and d["done"])]
     listed: dict[tuple[str, int, str], list] = {}
     for t in found:
         if t:
-            sends = (t["revision"], t.get("entry_id", ""))
+            stored = t["revision"] if t.get("survey") else t["revision"] or None
+            sends = (stored, t.get("entry_id", ""))
             listed.setdefault(address(t["repo"], t["pr"], t["key"]), []).append(sends)
     return listed
 
@@ -273,21 +301,23 @@ def hand_over(
 ) -> str:
     """Check the lists and record a delegation without a sweep changing them in between.
     ``revision`` and ``entry`` are what the press was shown, None when it does not say: they
-    have to be what one of the item's buttons sends now. With no revision stored there is none
-    to compare, so the press is taken and keeps the one it sent."""
+    have to be what one of the item's buttons sends now. A pull request without a recorded
+    head keeps the submitted revision. A survey revision needs a current match."""
     refused = api.Problem if phone else HTTPException
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
     with db.tx() as c:
         c.execute("BEGIN IMMEDIATE")
         renames = db.get("renames", {})
         repo = renames.get(repo.lower(), repo)
         sends = delegable(db, s, renames).get((repo.lower(), number, key))
-        if not sends and (phone or re.fullmatch(r"pr|rec(?:-\d{1,7})?(?:-\d{1,3})?", key)):
+        if not sends:
+            if entry:
+                raise refused(409, STALE)
             raise refused(404, NOT_LISTED)
         if not any(
-            (revision is None or not stored or revision == stored)
+            (revision is None or stored is None or revision == stored)
             and (entry is None or entry == shown)
-            for stored, shown in sends or [("", "")]
+            for stored, shown in sends
         ):
             raise refused(409, STALE)
         c.execute(
@@ -312,6 +342,38 @@ def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
                 repo = renames.get(t["repo"].lower(), t["repo"])
                 need["_blocked"] = (repo.lower(), t["pr"], t["key"]) in blocked
     return report, row["time"]
+
+
+def current_delegations(db: DB, rows: list, configured: bool) -> list[dict]:
+    """Match a report press to its own entry. The reader checks the original revision
+    against the live item, including any work it has since pushed itself."""
+    entries = {}
+    renames = db.get("renames", {})
+    if any(r["entry_id"] for r in rows):
+        report, _ = latest_report(db, configured)
+        for item in report.get("needs_you") or []:
+            if t := need_target(db, item, configured):
+                repo = renames.get(t["repo"].lower(), t["repo"])
+                entries[repo.lower(), t["pr"], t["key"], t["entry_id"]] = item
+    fields = ("time", "repo", "pr", "key", "revision", "entry_id")
+    out = []
+    for r in rows:
+        row = {k: r[k] for k in fields}
+        if r["entry_id"]:
+            item = entries.get((r["repo"].lower(), r["pr"], r["key"], r["entry_id"]))
+            if item is None:
+                continue
+            if "plan_id" in item:
+                plan = item["plan_id"]
+                if not isinstance(plan, str) or not re.fullmatch(r"[0-9a-f]{64}", plan):
+                    continue
+                row["plan_id"] = plan
+        # Survey fingerprints are fixed for the decision. PR heads are checked by the reader.
+        if re.fullmatch(r"rec(?:-\d{1,3})?", row["key"]) and len(row["revision"]) == 64:
+            if _revision(db, row, configured) != row["revision"]:
+                continue
+        out.append(row)
+    return out
 
 
 # With a LIMIT in the inner query, only the displayed page needs a last-action lookup.

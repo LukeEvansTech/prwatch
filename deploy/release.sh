@@ -19,10 +19,13 @@ build_run() { # <tag> <commit>
 		--jq "[.[] | select(.headSha == \"$2\")][0] // {} | [.status, .url, .conclusion] | @tsv"
 }
 
-# The URL of the open pull request from the repository's own branch at a commit, or nothing.
+# Reuse a pull request to main only while its branch still points at the pushed commit.
 own_pull_request() { # <branch> <commit>
-	gh pr list --head "$1" --state open --limit 100 --json url,isCrossRepository,headRefOid \
-		--jq "[.[] | select(.isCrossRepository == false and .headRefOid == \"$2\") | .url][0] // empty"
+	gh pr list --base main --head "$1" --state open --limit 100 \
+		--json url,isCrossRepository,baseRefName,headRefOid \
+		--jq "[.[] | select(.isCrossRepository == false and .baseRefName == \"main\")] |
+			if any(.[]; .headRefOid != \"$2\") then error(\"release commit differs: check the branch\")
+			else .[0].url // empty end"
 }
 
 # Print the URL of this release's pull request, opening it if a run before did not.

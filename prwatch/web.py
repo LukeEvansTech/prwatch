@@ -64,6 +64,7 @@ from .views import (
     acted_matching,
     action_word,
     button,
+    current_delegations,
     github_url,
     hand_over,
     handed,
@@ -416,10 +417,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     def delegated_items():
         """What the loop reads at the start of a pass. Served without the sign-in, so it holds
         only what a delegation is: a repository, a number, a key, when, and what was shown at
-        the press (a commit or a decision_id, and the entry's fingerprint; empty: not known).
+        the press, including the plan fingerprint when the report supplied one.
         """
-        fields = ("time", "repo", "pr", "key", "revision", "entry_id")
-        return [{k: r[k] for k in fields} for r in delegations()]
+        return current_delegations(db, delegations(), bool(s.recommend))
 
     metrics.mount(
         app,

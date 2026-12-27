@@ -216,7 +216,11 @@ def rec_target(i: dict, d: dict | None = None) -> dict | None:
     decision_id as the revision, or the whole issue ("rec") when it has no numbered sections."""
     if d and (d.get("duplicate") or (not d["n"] and "decision_id" in d)):
         return None
-    key, revision = (f"rec-{d['n']}", d["decision_id"]) if d and d["n"] else ("rec", "")
+    if d and d["n"]:
+        key, revision = f"rec-{d['n']}", d["decision_id"]
+    else:
+        text = i["title"].strip() + "\n" + i["body"].strip().replace("\r\n", "\n")
+        key, revision = "rec", fingerprint(text)
     return {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
 
 
@@ -332,10 +336,9 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
 
 
 @functools.lru_cache(maxsize=2000)
-def _read(kind: str, body: str, repo: str) -> list[dict]:
-    """The decisions of an issue or the sources of a pull request, worked out once for a text and
-    not on each page. The pages add to a decision, so they take copies."""
-    return decisions(body, repo) if kind == "issue" else sources(body, repo)
+def _read_issue(body: str, repo: str) -> list[dict]:
+    """Pages take copies before adding to the decisions of an issue."""
+    return decisions(body, repo)
 
 
 def recommendations(db: DB, configured: bool = True) -> dict:
@@ -354,7 +357,7 @@ def recommendations(db: DB, configured: bool = True) -> dict:
     }
     marked = []
     for i in waiting:
-        i["decisions"] = [dict(d) for d in _read("issue", i["body"], i["repo"])]
+        i["decisions"] = [dict(d) for d in _read_issue(i["body"], i["repo"])]
         for d in i["decisions"]:
             if d.get("duplicate"):
                 d["done"] = None
@@ -378,8 +381,8 @@ def recommendations(db: DB, configured: bool = True) -> dict:
                 )
     for i in items:
         if i["kind"] == "pr":
-            # None until a sweep has kept the pull request's body.
-            i["sources"] = _read("pr", i.get("body") or "", i["repo"])
+            # Older surveys have no saved links until the next successful sweep.
+            i.setdefault("sources", [])
     # An issue whose sections could not be told apart still counts as one decision.
     count = sum(
         len([d for d in i["decisions"] if not d["done"]]) if i["decisions"] else 1 for i in waiting
