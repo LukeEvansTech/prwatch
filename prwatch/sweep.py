@@ -208,6 +208,8 @@ def store_pass(db: DB, rec: dict) -> bool:
         if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
             return False
         for item in lists[0] + lists[1]:  # the buttons under a need or a major
+            if item.get("pr") is not None and not is_number(item["pr"]):
+                return False
             buttons = item.get("actions") or []
             if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
                 return False
@@ -311,6 +313,8 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
     for i in items:
         if i["kind"] == "pr":
             i["sources"] = recs.sources(i.get("body") or "", i["repo"])
+        elif i["kind"] == "issue" and i["state"] == "open":
+            i["decisions"] = recs.decisions(i["body"], i["repo"])
     with db.tx() as c:
         c.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('recommendations', ?)",
