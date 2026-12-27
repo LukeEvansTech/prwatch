@@ -8,7 +8,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from prwatch import config, sweep
+from prwatch import config, sweep, views
 from prwatch.db import open_db
 from prwatch.web import create_app
 
@@ -97,7 +97,13 @@ def test_a_write_another_site_sent_is_refused_and_changes_nothing(guarded, path,
 def test_a_write_from_our_own_page_or_with_no_browser_headers_is_accepted(guarded, headers):
     app, db, started = guarded
     client = TestClient(app, base_url=OURS)
+    need = {"key": "shop-plan", "title": "Plan"}
+    db.run(
+        "INSERT INTO passes VALUES ('p', '2026-01-01', ?)", json.dumps({"needs_you": [need]})
+    )
     for path, kw in WRITES:
+        if path == "/delegate":
+            kw = {"data": {**kw["data"], "entry_id": views.entry_id(need)}}
         got = client.post(path, headers=headers, follow_redirects=False, **kw)
         assert got.status_code == 303
     assert delegated(db) == 1

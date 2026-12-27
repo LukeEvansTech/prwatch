@@ -216,7 +216,11 @@ def rec_target(i: dict, d: dict | None = None) -> dict | None:
     decision_id as the revision, or the whole issue ("rec") when it has no numbered sections."""
     if d and (d.get("duplicate") or (not d["n"] and "decision_id" in d)):
         return None
-    key, revision = (f"rec-{d['n']}", d["decision_id"]) if d and d["n"] else ("rec", "")
+    if d and d["n"]:
+        key, revision = f"rec-{d['n']}", d["decision_id"]
+    else:
+        text = i["title"].strip() + "\n" + i["body"].strip().replace("\r\n", "\n")
+        key, revision = "rec", fingerprint(text)
     return {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
 
 

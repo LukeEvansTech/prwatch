@@ -204,7 +204,7 @@ def test_a_report_lists_only_current_sections(made, body):
     survey(db, body)
     assert not forms(client, "/")
     assert client.get("/api/v1/needs").json()["needs_you"][0]["delegate"] is None
-    assert client.post("/delegate", data=form).status_code == 404
+    assert client.post("/delegate", data=form).status_code == 409
     assert not stored(db)
 
 
@@ -216,7 +216,7 @@ def test_a_report_offers_only_pending_decisions(made):
     done = {"repo": "acme/shop", "pr": 5, "n": 2, "decision_id": form["revision"]}
     assert client.post("/api/v1/recommendations/done", json=done).status_code == 200
     assert not forms(client, "/")
-    assert client.post("/delegate", data=form).status_code == 404
+    assert client.post("/delegate", data=form).status_code == 409
     assert client.post("/api/v1/delegate", json=target).status_code == 404
     assert not stored(db)
     assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 303
@@ -246,13 +246,124 @@ def test_a_section_revision_needs_a_current_match(made):
     assert not stored(db)
 
 
-def test_an_issue_with_no_sections_has_no_revision_and_is_still_handed_over(made):
+@pytest.mark.parametrize("path", ["/", "/recommendations/acme/shop/5/0", "/recommendations"])
+def test_a_whole_issue_uses_the_same_revision_on_each_page(made, path):
     client, db = made
-    survey(db, "Just words.")
-    [form] = forms(client, "/recommendations/acme/shop/5/0")
-    assert form["key"] == "rec" and "revision" not in form
+    report(db, {"key": "rec-5", "repo": plan()["repo"], "title": "t", "why": "w"})
+    survey(db, "First\r\n\r\n**Second**.\r\n")
+    [form] = forms(client, path)
+    assert form["key"] == "rec"
+    assert form["revision"] == views.fingerprint("Survey\nFirst\n\n**Second**.")
+    assert client.post("/delegate", data={**form, "revision": ""}).status_code == 409
+    survey(db, "First\n\nSecond.")
+    assert client.post("/delegate", data=form).status_code == 409
+    assert not stored(db)
+    [new] = forms(client, path)
+    assert new["revision"] == views.fingerprint("Survey\nFirst\n\nSecond.")
+    assert client.post("/delegate", data=new).status_code == 303
+    assert stored(db) == [(new["repo"], 5, "rec", new["revision"], new.get("entry_id", ""))]
+
+
+def test_a_key_only_needs_a_current_listing(made):
+    client, db = made
+    need = {"key": "choice", "why": "w", "title": "t"}
+    report(db, need)
+    [form] = forms(client, "/")
+    report(db)
+    assert client.post("/delegate", data=form).status_code == 409
+    assert client.post("/delegate", data={"key": "choice"}).status_code == 404
+    assert not stored(db)
+    report(db, need)
     assert client.post("/delegate", data=form).status_code == 303
-    assert stored(db) == [("acme/shop", 5, "rec", "", "")]
+    assert client.get("/delegations").json()[0]["entry_id"] == form["entry_id"]
+    report(db)
+    assert client.get("/delegations").json() == []
+
+
+def test_a_feed_entry_keeps_its_target_and_reviewed_plan(made):
+    client, db = made
+    need = plan(key="pr", plan_id="c" * 64)
+    report(db, need)
+    [form] = forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 303
+    [row] = client.get("/delegations").json()
+    assert row["plan_id"] == need["plan_id"] and row["revision"] == HEAD
+    for change in ({"key": "other"}, {"why": "changed"}, {"plan_id": "d" * 64}):
+        report(db, {**need, **change})
+        assert client.get("/delegations").json() == []
+        assert client.post("/delegate", data=form).status_code == 409
+    report(db, need)
+    assert client.get("/delegations").json() == [row]
+    report(db)
+    assert client.get("/delegations").json() == []
+    [direct] = forms(client, "/pr/acme/shop/7")
+    assert client.post("/delegate", data=direct).status_code == 303
+    assert client.get("/delegations").json()[0]["entry_id"] == ""
+
+
+def test_report_actions_keep_their_label_role_link_and_command(made):
+    client, db = made
+    first = {"label": "Review", "url": LINK + "/files", "primary": True}
+    other = {"label": "Checks", "url": LINK + "/checks"}
+    need = plan(actions=[first, other], command="Review files")
+    report(db, need)
+    [form] = forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 303
+    for change in (
+        {"actions": [{**first, "url": other["url"]}, {**other, "url": first["url"]}]},
+        {"actions": [{**first, "primary": False}, other]},
+        {"actions": [{**first, "label": "Details"}, other]},
+        {"url": first["url"], "actions": [{**first, "url": LINK}, other]},
+        {"command": "Review checks"},
+    ):
+        report(db, {**need, **change})
+        assert client.get("/delegations").json() == []
+        assert client.post("/delegate", data=form).status_code == 409
+    report(db, {**need, "actions": [other, first]})
+    assert client.get("/delegations").json()[0]["entry_id"] == form["entry_id"]
+
+
+@pytest.mark.parametrize("key", ["rec-5", "rec-5-2"])
+def test_report_survey_revision_needs_a_current_match(made, key):
+    client, db = made
+    if key == "rec-5":
+        survey(db, "One choice.")
+    report(db, {"key": key, "repo": "acme/shop", "title": "Choice"})
+    [form] = forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert client.get("/delegations").json()[0]["revision"] == form["revision"]
+    db.put("recommendations", {"items": []})
+    assert client.post("/delegate", data=form).status_code == 409
+    assert client.get("/delegations").json() == []
+
+
+def test_report_and_feed_follow_pending_decisions(made):
+    client, db = made
+    report(db, {"key": "rec-5-2", "repo": "acme/shop", "title": "Choice"})
+    [form] = forms(client, "/")
+    done = {"repo": "acme/shop", "pr": 5, "n": 2, "decision_id": form["revision"]}
+    assert client.post("/delegate", data=form).status_code == 303
+    assert client.post("/api/v1/recommendations/done", json=done).status_code == 200
+    assert client.get("/delegations").json() == []
+    assert not forms(client, "/")
+    assert client.post("/delegate", data=form).status_code == 409
+    assert client.post("/recommendations/done", data={**done, "undo": "1"}).status_code == 303
+    assert forms(client, "/") == [form]
+    survey(db, SURVEY.split("## 2.")[0])
+    assert not forms(client, "/")
+    assert client.get("/api/v1/needs").json()["needs_you"][0]["delegate"] is None
+    assert client.post("/delegate", data=form).status_code == 409
+    assert client.get("/delegations").json() == []
+
+
+def test_a_pull_link_keeps_its_head_with_a_recommendation_key(made):
+    client, db = made
+    report(db, plan(key="rec-5"))
+    [form] = forms(client, "/")
+    assert form["revision"] == HEAD
+    move(db, "")
+    assert client.post("/delegate", data=form).status_code == 303
+    assert client.get("/delegations").json()[0]["revision"] == HEAD
 
 
 def test_the_phone_with_three_fields_works_as_before(made):

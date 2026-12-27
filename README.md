@@ -16,10 +16,13 @@ serve that one on a private network only: it lists a repository, a number, a key
 for each delegated item, private repositories included, and what was shown when the button was
 pressed. That way a delegation can only come from a signed-in page.
 
-What was shown is two fields, each empty when it is not known. `revision` is the pull request's
-head commit, or the fingerprint of a survey's section (its `decision_id`). `entry_id` is the
-fingerprint of a **Needs you** entry: its title, its reason and its links. A press from a page
-that no longer shows what is stored is answered with 409: reload the page and press again.
+`revision` identifies the head commit, the numbered survey section or the title and Markdown
+of a survey issue without sections. `entry_id` covers the title, reason, main link, action
+labels, destinations, primary flags, command and optional plan fingerprint (`plan_id`) of
+a **Needs you** entry. Button order does not matter. A report press with an entry ID
+appears in the feed while its entry matches the same item, with a plan fingerprint when
+present. Review and press again after an entry ID changes. If a press returns 409, reload
+the page first.
 
 ## Pages
 

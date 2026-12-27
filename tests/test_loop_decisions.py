@@ -206,11 +206,11 @@ def test_migration_preserves_unverified_completion_across_a_manual_mark(survey):
 def test_ambiguous_survey_withdraws_delegation_even_if_a_report_repeats_it(survey, key):
     s, db, item, _ = survey
     if key == "rec":
-        item["body"] = "One choice"
+        item.update(title="Survey", body="One choice")
     sweep.read_recommendations(db, s)
     client = TestClient(create_app(s, db), follow_redirects=False)
     sections = web.recommendations(db)["waiting"][0]["decisions"]
-    revision = sections[1]["decision_id"] if sections else ""
+    revision = web.rec_target(item, sections[1] if sections else None)["revision"]
     form = {"repo": "acme/shop", "pr": 5, "key": key, "revision": revision}
     assert client.post("/delegate", data=form).status_code == 303
     assert len(client.get("/delegations").json()) == 1
