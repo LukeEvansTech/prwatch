@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prwatch import config, views, web
 from prwatch.db import open_db
+from prwatch.recs import sources
 from prwatch.views import NO_NEWSLETTER
 from prwatch.web import create_app
 
@@ -273,6 +274,9 @@ def ago(**kw):
 
 def survey(db, items, delegate=None):
     """Stored survey items, as a sweep keeps them; delegate is (pr, key) delegated 2 h ago."""
+    for i in items:
+        if i["kind"] == "pr":
+            i["sources"] = sources(i["body"], i["repo"])
     db.put("recommendations", {"items": items, "read": "2026-01-02T12:00:00Z"})
     if delegate:
         db.run(
