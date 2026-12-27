@@ -48,6 +48,17 @@ class Ownership:
         if self.aliases != aliases:
             db.put("renames", self.aliases)
         self.known = {k: v for k, v in repo_ids(db).items() if k not in self.aliases}
+        # Older readers could store the replacement's pulls under a name
+        # that still redirected the original owner's reports and actions.
+        self.alias_pulls: dict[int, set[str]] = {}
+        if self.aliases:
+            for row in db.all(
+                "SELECT DISTINCT repo, repo_id FROM prs WHERE repo_id IS NOT NULL "
+                "AND repo IN (SELECT key FROM json_each(?))",
+                json.dumps(self.aliases),
+            ):
+                self.alias_pulls.setdefault(row["repo_id"], set()).add(row["repo"].lower())
+        self.fresh_pulls: set[tuple[int, int]] = set()
         self.checked: set[str] = set()
         self.locations: dict[int, str] = {}
         self.missing: set[str] = set()
@@ -232,6 +243,9 @@ class Ownership:
             if aliases != self.aliases:
                 c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(aliases),))
             for identity, destination in locations.items():
+                for old in self.alias_pulls.get(identity, ()):
+                    if old != destination.lower():
+                        _move_pulls(c, old, destination, identity)
                 _remember(c, destination, identity)
                 c.execute(
                     "UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL",
@@ -344,19 +358,27 @@ def _move(c: sqlite3.Connection, old: str, new: str) -> None:
         (old, new),
     )
     c.execute("UPDATE OR REPLACE delegations SET repo = ? WHERE repo = ?", (new, old))
+    _move_pulls(c, old, new)
+
+
+def _move_pulls(c: sqlite3.Connection, old: str, new: str, identity: int | None = None) -> None:
+    """A destination row wins. A legacy alias may still hold other repositories' pulls."""
     c.execute(
-        "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
-        (old, new),
+        "DELETE FROM prs WHERE repo = ?1 AND (?3 IS NULL OR repo_id = ?3) "
+        "AND number IN (SELECT number FROM prs WHERE repo = ?2)",
+        (old, new, identity),
     )
     if new.startswith(UNAVAILABLE):
         c.execute(
             "UPDATE prs SET repo = ?, url = '', checks = '', failing = '', "
-            "state = CASE WHEN state = 'open' THEN 'unavailable' ELSE state END WHERE repo = ?",
-            (new, old),
+            "state = CASE WHEN state = 'open' THEN 'unavailable' ELSE state END "
+            "WHERE repo = ?2 AND (?3 IS NULL OR repo_id = ?3)",
+            (new, old, identity),
         )
     else:
         c.execute(
-            "UPDATE prs SET repo = ?, url = 'https://github.com/' || ? || '/pull/' || number, "
-            "state = CASE WHEN state = 'unavailable' THEN 'open' ELSE state END WHERE repo = ?",
-            (new, new, old),
+            "UPDATE prs SET repo = ?1, url = 'https://github.com/' || ?1 || '/pull/' || number, "
+            "state = CASE WHEN state = 'unavailable' THEN 'open' ELSE state END "
+            "WHERE repo = ?2 AND (?3 IS NULL OR repo_id = ?3)",
+            (new, old, identity),
         )

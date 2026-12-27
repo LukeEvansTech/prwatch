@@ -862,3 +862,81 @@ def test_transferred_issue_cannot_supply_an_unwatched_decision(watched, monkeypa
         f"{SHOP}/6/1",
         f"{SHOP}/6/2",
     }
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_upgrade_moves_only_identified_pulls_left_under_a_reused_alias(renamed, duplicate):
+    s, db, state = renamed
+    db.run("DELETE FROM repositories")
+    # The old reader kept the first owner's actions at store. Its second
+    # owner opened a same-number pull at shop and then moved again.
+    insert = (
+        "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, ?, ?, ?, ?, 'test', '', '', '', ?, '')"
+    )
+    db.run(insert, SHOP, 1, "second owner", "open", 2, "before")
+    db.run(insert, SHOP, 8, "different owner", "closed", 3, "before")
+    if duplicate:
+        db.run(insert, MARKET, 1, "current", "merged", 2, "current")
+    state["names"] = {SHOP: (MARKET, 2), STORE: (STORE, 1), MARKET: (MARKET, 2)}
+    state["passes"].append(published("second", "03"))
+    for _ in range(2):
+        sweep.run(db, s)
+        assert actions(db) == {"first": STORE, "second": MARKET}
+        assert db.get("renames", {}) == {SHOP: MARKET}
+        assert not db.one("SELECT * FROM prs WHERE repo=? AND number=1", SHOP)
+        assert db.one("SELECT repo FROM prs WHERE repo_id=3")["repo"] == SHOP
+        assert db.one("SELECT repo FROM prs WHERE repo_id=1")["repo"] == STORE
+        [row] = db.all("SELECT * FROM prs WHERE repo_id=2")
+        assert (row["repo"], row["number"], row["state"]) == (MARKET, 1, "merged")
+        if duplicate:
+            assert row["first_seen"] == "current" and row["title"] == "current"
+        else:
+            assert row["url"] == f"https://github.com/{MARKET}/pull/1"
+            assert row["merged_by"] == "another"
+
+
+@pytest.mark.parametrize("fresh", [None, SHOP, STORE])
+def test_failed_alias_read_clears_only_stale_checks(watched, monkeypatch, fresh):
+    s, db, state = watched
+    current = {**found(1), "repo": STORE, "url": f"https://github.com/{STORE}/pull/1"}
+    state.update(open=[current], names={SHOP: (STORE, 1), STORE: (STORE, 1)})
+    sweep.run(db, s)
+    db.run("UPDATE prs SET failing = 'old'")
+    pull = sweep.github.pull
+
+    def maybe_read(repo, number, token):
+        if repo != fresh:
+            raise TimeoutError("unreadable")
+        return pull(repo, number, token)
+
+    monkeypatch.setattr(sweep.github, "pull", maybe_read)
+    monkeypatch.setattr(sweep.github, "checks", lambda *_: ("red", "fresh"))
+    stale = found(1, "unverified")
+    state["open"] = (
+        [stale] if not fresh else [stale, current] if fresh == SHOP else [current, stale]
+    )
+    sweep.run(db, s)
+    [row] = db.all("SELECT * FROM prs")
+    assert (row["repo"], row["title"], row["state"]) == (STORE, found(1)["title"], "open")
+    assert (row["checks"], row["failing"]) == (("red", "fresh") if fresh else ("", ""))
+
+
+def test_closed_items_never_expose_an_unavailable_repository_in_a_fresh_survey(renamed):
+    s, db, state = renamed
+    db.put("renames", {SHOP: "@unavailable/1"})
+    state["survey"] = [
+        marked_item("issue", 4, "closed"),
+        marked_item("pr", 2, "merged"),
+        {
+            **marked_item("issue", 3, "closed"),
+            "repo": MARKET,
+            "url": f"https://github.com/{MARKET}/issues/3",
+        },
+    ]
+    sweep.run(db, s)
+    assert not state["reads"]
+    assert [i["repo"] for i in db.get("recommendations", {})["items"]] == [MARKET]
+    client = TestClient(create_app(s, db))
+    for path in ("/recommendations", "/api/v1/recommendations"):
+        assert "@unavailable/" not in client.get(path).text

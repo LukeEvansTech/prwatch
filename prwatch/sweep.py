@@ -70,17 +70,24 @@ def read_owner(
                 # The repository endpoint may still identify the owner for other reads.
                 # A search hit alone cannot tell a redirect from a different repository.
                 # Do not copy its title over a known pull or keep yesterday's green checks.
-                db.run(
-                    "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND number = ?",
-                    name,
-                    p["number"],
-                )
+                destination = ownership.aliases.get(name, name).lower()
+                identity = ownership.known.get(destination)
+                if identity is None or (identity, p["number"]) not in ownership.fresh_pulls:
+                    db.run(
+                        "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND number = ? "
+                        "AND state = 'open' AND (repo_id IS NULL OR repo_id = ?)",
+                        destination,
+                        p["number"],
+                        identity,
+                    )
                 partial = True
                 continue
             # Checks belong to one commit. Without a fresh read they are unknown, not whatever
             # an earlier commit showed.
             p["checks"], p["failing"], partial = "", "", True
         _store(db, p, stamp)
+        if "repo_id" in p:
+            ownership.fresh_pulls.add((p["repo_id"], p["number"]))
     # Verify missing open pulls before asking for their outcomes. Their old
     # number may already identify a different pull at the previous name.
     active = {
@@ -365,9 +372,12 @@ def read_recommendations(
         raise ValueError("repository identity not confirmed")
     renames = db.get("renames", {})
     partial = len(verified) != len(items)
-    items = verified
-    for i in items:
+    items = []
+    for i in verified:
         resolve(i, renames)
+        if i["repo"].startswith(UNAVAILABLE):
+            continue
+        items.append(i)
         if i["kind"] == "pr":
             i["sources"] = recs.sources(i.get("body") or "", i["repo"])
         elif i["kind"] == "issue" and i["state"] == "open":
