@@ -29,22 +29,39 @@ def _get(path: str, token: str, **params: Any) -> Any:
     return json.loads(r.body)
 
 
-def _pages(path: str, key: str, token: str, **params: Any) -> list[dict]:
-    """Every entry of a list GitHub answers in pages, each once: a page can repeat the end of
-    the one before when something new arrives between the two reads."""
+class _PageDrift(ValueError):
+    """The pages did not account for the advertised number of distinct checks."""
+
+
+def _pages(path: str, key: str, token: str, *, strict: bool = False, **params: Any) -> list[dict]:
+    """Search tolerates repeated hits. A verdict needs a stable count and distinct entries."""
     out: dict[int, dict] = {}
     read = 0
+    expected = None
     for page in range(1, MAX_PAGES + 1):
         got = _get(path, token, **params, per_page=PAGE, page=page)
         if got.get("incomplete_results"):
             raise ValueError("GitHub returned an incomplete search")
+        total = int(got["total_count"])
+        if expected is None:
+            expected = total
         read += len(got[key])
         out.update((i["id"], i) for i in got[key])
-        if read >= int(got["total_count"]):
+        if strict and (total != expected or len(out) != read or read > total):
+            raise _PageDrift(f"GitHub returned inconsistent pages of {key}")
+        if read >= total:
             return list(out.values())
         if not got[key]:
-            raise ValueError(f"GitHub stopped short: {read} of {got['total_count']} {key}")
+            raise _PageDrift(f"GitHub stopped short: {read} of {total} {key}")
     raise ValueError(f"more {key} than GitHub will list")
+
+
+def _check_pages(path: str, key: str, token: str, **params: Any) -> list[dict]:
+    """A new failure at the front can push a passed check onto the next page. Start over once."""
+    try:
+        return _pages(path, key, token, strict=True, **params)
+    except _PageDrift:
+        return _pages(path, key, token, strict=True, **params)
 
 
 def open_prs(owner: str, token: str) -> list[dict]:
@@ -139,15 +156,15 @@ def checks(repo: str, sha: str, token: str) -> tuple[str, str]:
     (required rows, soak, plans) is shown beside it when the loop has looked at the pull request.
     """
     try:
-        runs = _pages(f"repos/{repo}/commits/{sha}/check-runs", "check_runs", token)
+        runs = _check_pages(f"repos/{repo}/commits/{sha}/check-runs", "check_runs", token)
     except net.StatusError as e:
         if e.status != 403:
             raise
         # shortcut: a personal token cannot read check runs in a private repository (only a
         # GitHub App can), so read the workflow runs instead; checks other apps post are then
         # not counted. Goes away when the app reads through a GitHub App.
-        runs = _pages(f"repos/{repo}/actions/runs", "workflow_runs", token, head_sha=sha)
-    status = _pages(f"repos/{repo}/commits/{sha}/status", "statuses", token)
+        runs = _check_pages(f"repos/{repo}/actions/runs", "workflow_runs", token, head_sha=sha)
+    status = _check_pages(f"repos/{repo}/commits/{sha}/status", "statuses", token)
     failing = [r["name"] for r in runs if r["conclusion"] in BAD]
     failing += [s["context"] for s in status if s["state"] in BAD]
     waiting = [r for r in runs if r["status"] != "completed"]
