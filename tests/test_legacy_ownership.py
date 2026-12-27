@@ -740,3 +740,112 @@ def test_a_target_outcome_after_metadata_timeout_resolves_the_group_before_savin
     assert sweep.Ownership(db, s).check(SHOP)
     assert actions(db)["old"] == SHOP
     assert actions(db)["first"] == STORE
+
+
+@pytest.mark.parametrize("order", [(SHOP, STORE), (STORE, SHOP)])
+@pytest.mark.parametrize("target", ["known", "unknown", "absent", "overlap", "same", "same-empty"])
+@pytest.mark.parametrize("startup", [True, False])
+def test_a_pull_without_an_id_at_an_alias_requires_both_owners(
+    incomplete_alias, order, target, startup
+):
+    s, db, state, undo, delegate = incomplete_alias
+    db.run("UPDATE prs SET repo_id=NULL WHERE repo=?", SHOP)
+    if target in ("known", "overlap", "same"):
+        db.run("UPDATE prs SET repo_id=1 WHERE repo=?", STORE)
+    if target in ("absent", "same-empty"):
+        db.run("DELETE FROM prs WHERE repo=?", STORE)
+    if target == "overlap":
+        db.run(
+            "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+            "VALUES (?,9,'original','closed',1,'test','','2026-01-02','','2026-01-02','')",
+            STORE,
+        )
+    same = target.startswith("same")
+    if same:
+        state["names"][SHOP] = (STORE, 1)
+    db.run(
+        "INSERT INTO delegations(repo,pr,key,time,revision) VALUES (?,9,'pr',datetime('now'),'abc')",
+        STORE,
+    )
+    if startup:
+        db.run("ALTER TABLE passes DROP COLUMN generation")
+        db = open_db(db.path)
+    else:
+        sweep.Ownership(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    assert not client.get("/delegations").json()
+    assert client.post("/delegate", data=delegate).status_code == 409
+    assert client.post("/recommendations/done", data=undo).status_code == 409
+    proof = sweep.Ownership(db, s)
+    for name in order:
+        assert proof.check(name)
+    for _ in range(2):
+        db = open_db(db.path)
+        for rec in state["passes"]:
+            assert sweep.store_pass(db, rec)
+        old = actions(db)["old"]
+        assert old == STORE if same else old.startswith("@unavailable/mixed/")
+        assert bool(client.get("/delegations").json()) == same
+        assert (db.one("SELECT repo FROM settled")["repo"] == STORE) == same
+        row = db.one("SELECT repo,repo_id FROM prs WHERE title='later pull'")
+        if same:
+            assert tuple(row) == (STORE, 1)
+        else:
+            assert row["repo"].startswith("@unavailable/") and row["repo_id"] is None
+        report = views.read_report(db, db.one("SELECT * FROM passes WHERE id='old'"))
+        assert bool(report["needs_you"][0]["url"]) == same
+    assert client.post("/recommendations/done", data=undo).status_code == (303 if same else 409)
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_one_unidentified_alias_keeps_the_group_blocked_until_a_read(
+    incomplete_alias, monkeypatch, unavailable
+):
+    s, db, state, _, _ = incomplete_alias
+    db.run("UPDATE prs SET repo_id=2 WHERE repo=?", STORE)
+    db.put("renames", {SHOP: STORE, MARKET: STORE})
+    db.run(
+        "INSERT INTO prs(repo,number,title,state,repo_id,author,url,created,updated,first_seen,last_seen) "
+        "VALUES (?,7,'unidentified','open',NULL,'test','','2026-01-02','','2026-01-02','')",
+        MARKET,
+    )
+    state["names"] = {SHOP: (STORE, 2), STORE: (STORE, 2), MARKET: (MARKET, 3)}
+    db.run("ALTER TABLE passes DROP COLUMN generation")
+    db = open_db(db.path)
+    initial = sweep.github.repository
+
+    def unreadable(name, token):
+        if name != MARKET:
+            return initial(name, token)
+        if unavailable:
+            raise inaccessible(404)
+        raise TimeoutError("alias lookup failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", unreadable)
+        assert sweep.Ownership(db, s).check(STORE) == unavailable
+        assert not TestClient(create_app(s, db)).get("/delegations").json()
+        if not unavailable:
+            assert db.one("SELECT repo FROM settled")["repo"] == STORE
+            assert not db.one("SELECT 1 FROM reused_names")
+    db = open_db(db.path)
+    assert sweep.Ownership(db, s).check(MARKET)
+    assert db.one("SELECT repo FROM settled")["repo"].startswith("@unavailable/")
+    assert actions(db)["old"] == STORE
+
+
+def test_unknown_alias_pull_cannot_require_credentials_for_a_removed_destination(
+    incomplete_alias, monkeypatch
+):
+    s, db, _, _, _ = incomplete_alias
+    db.run("UPDATE prs SET repo_id=NULL WHERE repo=?", SHOP)
+    db.run("UPDATE prs SET repo='outside/store', repo_id=1 WHERE repo=?", STORE)
+    db.run("UPDATE actions SET repo='outside/store' WHERE repo=?", STORE)
+    db.put("renames", {SHOP: "outside/store"})
+
+    def no_lookup(*_):
+        pytest.fail("no token for the removed destination")
+
+    monkeypatch.setattr(sweep.github, "repository", no_lookup)
+    assert sweep.Ownership(db, s).check(SHOP, {"repo": SHOP, "repo_id": 2})
+    assert actions(db)["old"].startswith("@unavailable/mixed/")

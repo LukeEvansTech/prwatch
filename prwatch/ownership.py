@@ -51,14 +51,21 @@ class Ownership:
         # Older readers could store the replacement's pulls under a name
         # that still redirected the original owner's reports and actions.
         self.alias_pulls: dict[int, set[str]] = {}
+        self.unidentified: dict[str, str] = {}
+        self.reads: dict[str, dict | None] = {}
         if self.aliases:
             for row in db.all(
-                "SELECT DISTINCT repo, repo_id FROM prs WHERE repo_id IS NOT NULL "
-                "AND repo IN (SELECT key FROM json_each(?))",
+                "SELECT DISTINCT repo, repo_id FROM prs WHERE repo IN (SELECT key FROM json_each(?))",
                 json.dumps(self.aliases),
             ):
-                self.alias_pulls.setdefault(row["repo_id"], set()).add(row["repo"].lower())
-        if self.alias_pulls and not db.one("SELECT 1 FROM repositories LIMIT 1"):
+                alias = row["repo"].lower()
+                if row["repo_id"] is None:
+                    self.unidentified[alias] = self.aliases[alias].lower()
+                else:
+                    self.alias_pulls.setdefault(row["repo_id"], set()).add(alias)
+        if (self.alias_pulls or self.unidentified) and not db.one(
+            "SELECT 1 FROM repositories LIMIT 1"
+        ):
             # The schema may already be current when importing legacy history.
             with db.tx() as c:
                 repair_legacy_aliases(c)
@@ -66,7 +73,7 @@ class Ownership:
         self.known = {k: v for k, v in known.items() if k not in self.aliases}
         self.mixed = mixed.difference(self.aliases)
         self.incomplete: set[str] = set()
-        if self.alias_pulls:
+        if self.alias_pulls or self.unidentified:
             unresolved = {r["repo"].lower() for r in db.all("SELECT repo FROM unresolved_names")}
             self.incomplete = (
                 {
@@ -77,6 +84,7 @@ class Ownership:
                 .intersection(unresolved)
                 .difference(known, mixed)
             )
+            self.incomplete.update(unresolved.intersection(self.unidentified.values()))
         self.fresh_pulls: set[tuple[int, int]] = set()
         self.checked: set[str] = set()
         self.locations: dict[int, str] = {}
@@ -145,6 +153,26 @@ class Ownership:
             raise ValueError("no token for this account")
         return token
 
+    @property
+    def uncertain(self) -> set[str]:
+        """Names whose next successful read can move multiple stored pulls."""
+        return (
+            self.mixed
+            | self.incomplete
+            | {alias for alias, target in self.unidentified.items() if target in self.incomplete}
+        )
+
+    def _metadata(self, name: str) -> dict | None:
+        """A deferred alias check may need the same evidence as its caller."""
+        if name not in self.reads:
+            try:
+                self.reads[name] = github.repository(name, self._token(name))
+            except net.StatusError as exc:
+                if not _inaccessible(exc):
+                    raise
+                self.reads[name] = None
+        return self.reads[name]
+
     def check(self, name: str, read: dict | None = None) -> bool:
         """A failed lookup leaves first reads pending. Replays have their own binding."""
         name = name.lower()
@@ -163,14 +191,12 @@ class Ownership:
         self.failed.add(name)  # also breaks cycles in an incomplete alias history
         try:
             if read is None:
-                try:
-                    read = github.repository(name, self._token(name))
-                except net.StatusError as exc:
-                    if not _inaccessible(exc):
-                        raise
-                    self._unavailable(name)
-                    self.missing.add(name)
-            if read is not None:
+                read = self._metadata(name)
+            if read is None:
+                self._unavailable(name)
+                self.missing.add(name)
+            else:
+                self.reads[name] = read
                 self._confirm(name, read["repo"], read["repo_id"])
         except Exception as e:
             log.warning("%s identity not confirmed: %s", name, type(e).__name__)
@@ -194,7 +220,11 @@ class Ownership:
         ):
             return
         if identity is not None:
-            destination = self._locate(name, identity)
+            destination = (
+                self._locate(name, identity)
+                if name.split("/")[0] in self.tokens
+                else f"{UNAVAILABLE}{identity}"
+            )
             if not destination.startswith(UNAVAILABLE):
                 self._confirm(name, destination, identity)
                 return
@@ -264,7 +294,7 @@ class Ownership:
                 former
                 and not former.startswith(UNAVAILABLE)
                 and former not in (name, target)
-                and former not in self.known
+                and (former not in self.known or former in self.incomplete)
             ):
                 if former.split("/")[0] not in self.tokens:
                     self._unavailable(former)
@@ -312,13 +342,22 @@ class Ownership:
             if key != destination.lower():
                 aliases[key] = destination
 
+        # A search-only row at the alias might be a lagging redirect. Compare
+        # both names before modifying either, without following the alias recursively.
+        pending = self.incomplete.intersection(claims)
+        observed = {}
+        for alias, former in self.unidentified.items():
+            if former in pending:
+                result = self._metadata(alias) if self.tokens.get(alias.split("/")[0]) else None
+                observed[alias] = result["repo_id"] if result else None
+
         # Vacate every old key before filling any destination. History, cached
         # decisions and replay boundaries become visible in a single commit.
         parked = {}
         with self.db.tx() as c:
             # Retain the original evidence until all pending groups in this move are resolved.
-            for spelling in self.incomplete.intersection(claims):
-                recovered = repair_legacy_aliases(c, spelling, claims[spelling])
+            for spelling in pending:
+                recovered = repair_legacy_aliases(c, spelling, claims[spelling], observed)
                 for bucket, owner in recovered.items():
                     if owner in locations:
                         moves[bucket] = locations[owner]
@@ -470,7 +509,10 @@ def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
 
 
 def repair_legacy_aliases(
-    c: sqlite3.Connection, pending: str | None = None, confirmed_id: int | None = None
+    c: sqlite3.Connection,
+    pending: str | None = None,
+    confirmed_id: int | None = None,
+    observed: dict[str, int | None] | None = None,
 ) -> dict[str, int]:
     """Repair old aliases before serving presses or committing a newly identified target."""
     if (
@@ -496,18 +538,23 @@ def repair_legacy_aliases(
         pulls: dict[int, list[sqlite3.Row]] = {}
         original: set[int] = {confirmed_id} if confirmed_id is not None else set()
         others: set[int] = set()
+        unidentified: set[str] = set()
         for row in c.execute(
             "SELECT repo, number, COALESCE(repo_id, CASE WHEN repo = ? THEN ? END) AS repo_id, "
             "created, first_seen FROM prs WHERE repo IN (SELECT value FROM json_each(?))",
             (target, confirmed_id, keys),
         ):
             pulls.setdefault(row["number"], []).append(row)
+            spelling = row["repo"].lower()
             if row["repo_id"] is not None:
-                owners = original if row["repo"].lower() == target else others
+                owners = original if spelling == target else others
                 owners.add(row["repo_id"])
-        if not others:
+            elif spelling != target:
+                unidentified.add(spelling)
+        if not others and not unidentified:
             continue
-        if not original and pending is None:
+        conflict = len(original | others) > 1
+        if pending is None and (not original or (unidentified and not conflict)):
             # Renames predate pull IDs. Withhold every press in this group
             # until we can tell a lagging search from a different owner.
             c.executemany(
@@ -516,12 +563,20 @@ def repair_legacy_aliases(
             continue
         if pending is not None:
             c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(n,) for n in names])
-        if original and len(original | others) == 1:
+        if (
+            original
+            and not conflict
+            and all((observed or {}).get(alias) in original for alias in unidentified)
+        ):
+            for alias in unidentified:
+                _move_unidentified(c, alias, target, confirmed_id)
             continue
         # The published report still carries the original spelling. Protect
         # both names on replay and keep the pull rows for ordinary ID recovery.
         group = {name: MIXED + uuid.uuid4().hex for name in names}
         detached.update(group)
+        for alias in unidentified:
+            _move_unidentified(c, alias, group[alias], None)
         for table in ("actions", "delegations", "settled", "put_backs"):
             c.executemany(
                 f"UPDATE {table} SET repo = ?2 WHERE repo = ?1", group.items()  # nosec B608
@@ -545,6 +600,18 @@ def repair_legacy_aliases(
         _move_recommendations(c, detached)
         c.executemany("INSERT INTO reused_names (name, repo) VALUES (?, ?)", detached.items())
     return parked
+
+
+def _move_unidentified(
+    c: sqlite3.Connection, alias: str, destination: str, identity: int | None
+) -> None:
+    """Only a verified same-owner redirect can identify a search-only pull."""
+    key = f"@moving/{uuid.uuid4().hex}"
+    c.execute(
+        "UPDATE prs SET repo = ?, repo_id = ? WHERE repo = ? AND repo_id IS NULL",
+        (key, identity, alias),
+    )
+    _move_pulls(c, key, destination)
 
 
 def _alias_action_owner(

@@ -96,7 +96,7 @@ def read_owner(
     if ownership.pending(missing):
         partial = True
     open_now = {(p["repo"].lower(), p["number"]) for p in found}
-    uncertain = ownership.mixed | ownership.incomplete
+    uncertain = ownership.uncertain
     for row in db.all(
         "SELECT repo, number, repo_id FROM prs WHERE state = 'open' AND repo LIKE ? ESCAPE '\\'",
         owner.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%",
@@ -104,7 +104,7 @@ def read_owner(
         name = row["repo"].lower()
         if (name, row["number"]) in open_now:
             continue
-        if name in uncertain and name not in ownership.mixed and name not in ownership.incomplete:
+        if name in uncertain and name not in ownership.uncertain:
             continue  # a previous outcome already separated these rows
         try:  # gone from the open list: ask GitHub how it ended
             end = github.pull(row["repo"], row["number"], token)
