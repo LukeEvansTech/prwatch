@@ -49,7 +49,7 @@ from .recs import (
     whole_issue,
     withdraw_ambiguous,
 )
-from .repos import DELEGATION_DAYS, UNAVAILABLE, matches_owner
+from .repos import DELEGATION_DAYS, UNAVAILABLE, matches_owner, repo_label
 from .views import (
     ACTION_TONES,
     ACTIONS,
@@ -114,6 +114,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.filters.update(
         github_url=github_url,
+        repo_label=repo_label,
         whose=whose,
         pull_words=pull_words,
         action_word=action_word,

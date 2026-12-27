@@ -173,7 +173,7 @@ def test_github_alone_failing_is_told_once_on_the_third_day(env, sent):
     assert [title for title, _ in sent] == [f"Problem: github:{OWNER} has failed for 3 days"]
 
 
-@pytest.mark.parametrize("where", ["start", "source"])
+@pytest.mark.parametrize("where", ["start", "source", "Ownership"])
 def test_a_crash_is_told_at_once_by_its_type_alone(env, sent, monkeypatch, where):
     s, db, state = env
 
@@ -181,12 +181,12 @@ def test_a_crash_is_told_at_once_by_its_type_alone(env, sent, monkeypatch, where
         raise sqlite3.OperationalError("disk full at /secret/path")
 
     with monkeypatch.context() as m:
-        m.setattr(sweep.runs, where, full)
+        m.setattr(sweep if where == "Ownership" else sweep.runs, where, full)
         with pytest.raises(sqlite3.OperationalError):
             sweep.run(db, s)
     assert sent == [("Problem: the sweep crashed", "OperationalError")]
     assert [r["status"] for r in db.all("SELECT status FROM runs")] == ["failed"] * (
-        where == "source"
+        where != "start"
     )
     state["open"], state["logs"] = None, False
     sweep.run(db, s)  # one failed run, whatever crashed before it

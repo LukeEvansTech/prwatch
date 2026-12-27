@@ -64,6 +64,21 @@ class Ownership:
         self.missing: set[str] = set()
         self.failed: set[str] = set()
 
+    def unread(self, name: str, number: int) -> None:
+        """Invalidate stale checks at either spelling without clearing a fresh read."""
+        for row in self.db.all(
+            "SELECT repo, repo_id FROM prs WHERE repo IN (?, ?) AND number = ? AND state = 'open'",
+            name,
+            self.aliases.get(name, name),
+            number,
+        ):
+            if (row["repo_id"], number) not in self.fresh_pulls:
+                self.db.run(
+                    "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND number = ?",
+                    row["repo"],
+                    number,
+                )
+
     def pending(
         self, names: set[str], unwatched: set[str] | None = None, *, decisions: bool = False
     ) -> set[str]:
@@ -236,7 +251,26 @@ class Ownership:
 
         # Vacate every old key before filling any destination. History, cached
         # decisions and replay boundaries become visible in a single commit.
+        parked = {}
         with self.db.tx() as c:
+            # A new arrival can reclaim an alias before the reader discovers
+            # where its intervening owner went. Reserve that owner's pulls by
+            # ID first, including numbers the arriving repository also used.
+            for identity, destination in locations.items():
+                if destination.lower() not in self.aliases:
+                    continue
+                conflicts = c.execute(
+                    "SELECT DISTINCT repo_id FROM prs WHERE repo = ? AND repo_id != ?",
+                    (destination, identity),
+                ).fetchall()
+                if conflicts:
+                    _remember(c, destination, identity)  # record reuse before moving its evidence
+                for (previous_id,) in conflicts:
+                    bucket = f"{UNAVAILABLE}{previous_id}"
+                    _move_pulls(c, destination, bucket, previous_id)
+                    parked[bucket] = previous_id
+                    if previous_id in locations and locations[previous_id] != bucket:
+                        moves[bucket] = locations[previous_id]
             if moves:
                 _relocate(c, moves)
             c.executemany("INSERT INTO reused_names (name, repo) VALUES (?, ?)", retired.items())
@@ -252,6 +286,7 @@ class Ownership:
                     (identity, destination),
                 )
             c.executemany("DELETE FROM unresolved_names WHERE repo = ?", [(key,) for key in claims])
+        self.known.update(parked)
         for key in moves:
             self.known.pop(key, None)
         self.known.update((v.lower(), k) for k, v in locations.items())
@@ -365,7 +400,8 @@ def _move_pulls(c: sqlite3.Connection, old: str, new: str, identity: int | None 
     """A destination row wins. A legacy alias may still hold other repositories' pulls."""
     c.execute(
         "DELETE FROM prs WHERE repo = ?1 AND (?3 IS NULL OR repo_id = ?3) "
-        "AND number IN (SELECT number FROM prs WHERE repo = ?2)",
+        "AND EXISTS (SELECT 1 FROM prs d WHERE d.repo = ?2 AND d.number = prs.number "
+        "AND (prs.repo_id IS NULL OR d.repo_id IS NULL OR d.repo_id = prs.repo_id))",
         (old, new, identity),
     )
     if new.startswith(UNAVAILABLE):

@@ -35,6 +35,7 @@ from .recs import (
     source_words,
     whole_issue,
 )
+from .repos import repo_label
 from .views import (
     ACTED,
     ACTION_TONES,
@@ -100,7 +101,7 @@ def report_json(
         "needs_you": needs,
         "majors": [
             {
-                "repo": str(m.get("repo") or ""),
+                "repo": repo_label(m.get("repo")),
                 "pr": m.get("pr") if is_number(m.get("pr")) else None,
                 "url": github_url(m.get("url")) or None,
                 "package": str(m.get("package") or ""),
@@ -206,7 +207,7 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             [
                 {
                     "time": api.iso(parse_time(a["time"])),
-                    "repo": a["repo"],
+                    "repo": repo_label(a["repo"]),
                     "pr": a["pr"],
                     "title": a["title"] or "",
                     "url": github_url(a["url"]) or None,

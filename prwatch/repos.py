@@ -12,6 +12,12 @@ DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made aga
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)")
 
 
+def repo_label(value: object) -> str:
+    """An unavailable address is an internal key, not a repository name."""
+    name = str(value or "")
+    return "Unavailable repository" if name.startswith(UNAVAILABLE) else name
+
+
 def pass_names(db: DB, generation: int, unwatched: str) -> dict[str, str]:
     """The first reuse after this pass was read tells us which repository it meant."""
     names = db.get("renames", {})

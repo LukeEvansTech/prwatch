@@ -57,6 +57,7 @@ def read_owner(
             name = p["repo"].lower()
             read = github.pull(p["repo"], p["number"], token)
             if not ownership.check(name, read):
+                ownership.unread(name, p["number"])
                 partial = True
                 continue
             p.update({**read, "repo": p["repo"]})
@@ -70,16 +71,7 @@ def read_owner(
                 # The repository endpoint may still identify the owner for other reads.
                 # A search hit alone cannot tell a redirect from a different repository.
                 # Do not copy its title over a known pull or keep yesterday's green checks.
-                destination = ownership.aliases.get(name, name).lower()
-                identity = ownership.known.get(destination)
-                if identity is None or (identity, p["number"]) not in ownership.fresh_pulls:
-                    db.run(
-                        "UPDATE prs SET checks = '', failing = '' WHERE repo = ? AND number = ? "
-                        "AND state = 'open' AND (repo_id IS NULL OR repo_id = ?)",
-                        destination,
-                        p["number"],
-                        identity,
-                    )
+                ownership.unread(name, p["number"])
                 partial = True
                 continue
             # Checks belong to one commit. Without a fresh read they are unknown, not whatever
@@ -124,6 +116,7 @@ def read_owner(
         if end["repo"].lower() != repo.lower() and end["repo"].split("/")[0].lower() in watched:
             repo = end["repo"]
             if not ownership.check(row["repo"].lower(), end):
+                ownership.unread(row["repo"].lower(), row["number"])
                 partial = True
                 continue
             if (repo.lower(), row["number"]) in open_now:  # read in full above, under its new name
@@ -420,17 +413,17 @@ def _failed_before(db: DB, run_id: int) -> bool:
 
 def _run(db: DB, s: Settings, trigger: str) -> int:
     run_id, read = 0, False
-    ownership = Ownership(db, s)
-    jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
-        (f"github:{o}", lambda o=o: read_owner(db, s, o, ownership)) for o in s.owners  # type: ignore[misc]
-    ]
-    jobs.append(("loop records", lambda: read_logs(db, s, ownership)))
-    if s.lessons_repo:
-        jobs.append(("lessons", lambda: read_lessons(db, s)))
-    if s.recommend:
-        jobs.append(("recommendations", lambda: read_recommendations(db, s, ownership)))
     try:
         run_id = runs.start(db, trigger)
+        ownership = Ownership(db, s)
+        jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
+            (f"github:{o}", lambda o=o: read_owner(db, s, o, ownership)) for o in s.owners  # type: ignore[misc]
+        ]
+        jobs.append(("loop records", lambda: read_logs(db, s, ownership)))
+        if s.lessons_repo:
+            jobs.append(("lessons", lambda: read_lessons(db, s)))
+        if s.recommend:
+            jobs.append(("recommendations", lambda: read_recommendations(db, s, ownership)))
         for name, job in jobs:
             began = time.monotonic()
             try:
