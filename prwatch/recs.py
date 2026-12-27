@@ -15,6 +15,8 @@ from fieldkit.db import DB, fingerprint
 from .repos import repo_ids
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+REPLY_KEY = re.compile(r"(rec(?:-\d{1,3})?)\b")
+ACTION_REPLY = re.compile(REPLY_KEY.pattern + r"[\s:,.-]*(\S.*)", re.S)
 MAX_NUMBER = 9_999_999
 PAGE = 100
 STATE_TONES = {"merged": "ok", "closed": "warn"}
@@ -208,7 +210,7 @@ def action_replies(db: DB) -> dict:
     for r in db.all(
         "SELECT repo, pr, time, why FROM actions WHERE why LIKE 'rec%' ORDER BY time, idx"
     ):
-        m = re.match(r"(rec(?:-\d{1,3})?)\b[\s:,.-]*(\S.*)", r["why"], flags=re.S)
+        m = ACTION_REPLY.match(r["why"])
         if m:
             out[(r["repo"].lower(), r["pr"], m[1])] = (m[2], r["time"])
     return out

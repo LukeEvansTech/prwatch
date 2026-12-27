@@ -118,7 +118,7 @@ def test_mixed_legacy_name_without_an_alias_does_not_block_incoming_pulls(
 ):
     s, db, state = watched
     db.run("DELETE FROM repositories")
-    db.run("UPDATE prs SET state = 'closed', first_seen = 'first'")
+    db.run("UPDATE prs SET state = 'closed', first_seen = '2026-01-01 00:01:00'")
     insert = (
         "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
         "VALUES (?, 9, 'legacy pull', 'closed', ?, 'test', '', '', '', ?, '')"
@@ -147,7 +147,9 @@ def test_mixed_legacy_name_without_an_alias_does_not_block_incoming_pulls(
     state["open"].append({**found(9), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/9"})
     sweep.run(db, s)
     assert tuple(db.one("SELECT repo, first_seen FROM prs WHERE repo_id=2")) == (MARKET, "second")
-    assert db.one("SELECT first_seen FROM prs WHERE number=1")["first_seen"] == "first"
+    assert (
+        db.one("SELECT first_seen FROM prs WHERE number=1")["first_seen"] == "2026-01-01 00:01:00"
+    )
     if next_owner == 3:
         depot = "acme/depot"
         state["names"][depot] = (depot, 1)
@@ -235,8 +237,10 @@ def test_mixed_history_follows_known_pull_ids_but_detaches_unidentified_decision
 ):
     s, db, state = watched
     state["survey"] = [marked_item("issue", 5, "open", BODY)]
-    reply = {"repo": SHOP, "pr": 9, "action": "left", "why": "rec-1 deferred"}
+    reply = {"repo": SHOP, "pr": 1, "action": "left", "why": "rec-1 deferred"}
     state["passes"].append(record("reply", [reply]))
+    state["passes"].append(record("whole", [{**reply, "why": "rec: deferred"}]))
+    state["passes"].append(record("bare", [{**reply, "why": "rec"}]))
     sweep.run(db, s)
     client = TestClient(create_app(s, db), follow_redirects=False)
     [old] = forms(client, "/pr/acme/shop/1")
@@ -272,6 +276,8 @@ def test_mixed_history_follows_known_pull_ids_but_detaches_unidentified_decision
         history = actions(db)
         assert history["first"] == STORE and history["new"] == destination
         assert history["reply"].startswith("@unavailable/")
+        assert history["whole"].startswith("@unavailable/")
+        assert history["bare"].startswith("@unavailable/")
         assert {(r["repo"], r["key"]) for r in client.get("/delegations").json()} == {(STORE, "pr")}
         assert db.one("SELECT repo FROM settled")["repo"].startswith("@unavailable/")
         assert db.one("SELECT repo FROM put_backs")["repo"].startswith("@unavailable/")
@@ -288,3 +294,137 @@ def test_mixed_history_follows_known_pull_ids_but_detaches_unidentified_decision
             ).status_code
             == 409
         )
+
+
+@pytest.mark.parametrize(
+    "change,keep_action,keep_press",
+    [
+        ({"when": "2026-01-01T00:30:00+01:00"}, False, False),
+        ({"seen": "2025-12-31 23:59:59"}, False, False),
+        ({"when": "2026-02-30T00:00:00Z"}, False, False),
+        ({"created": "invalid"}, False, False),
+        ({"seen": ""}, False, False),
+        ({"head": "def"}, True, False),
+        ({"revision": "", "head": ""}, True, False),
+        ({"when": "2025-12-31T23:00:00-01:00"}, True, True),
+    ],
+)
+def test_overwritten_legacy_pull_needs_consistent_dates_and_revision(
+    watched, change, keep_action, keep_press
+):
+    created = change.get("created", "2026-01-01T00:00:00Z")
+    seen = change.get("seen", "2026-01-01 12:00:00")
+    when = change.get("when", "2026-01-02T00:00:00Z")
+    head = change.get("head", "abc")
+    revision = change.get("revision", "abc")
+    s, db, state = watched
+    # An old reader overwrote shop#1 in place, leaving shop#2 on the first owner.
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET repo_id=2, created=?, first_seen=?, head_sha=?", created, seen, head)
+    db.run(
+        "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, 2, 'first owner', 'closed', 1, 'test', '', '', '', '', '')",
+        SHOP,
+    )
+    db.run("UPDATE actions SET time=?", when)
+    state["passes"][0]["_time"] = when
+    db.run(
+        "INSERT INTO delegations(repo, pr, key, time, revision) VALUES (?, 1, 'pr', ?, ?)",
+        SHOP,
+        when,
+        revision,
+    )
+    state.update(names={SHOP: (SHOP, 2), STORE: (STORE, 1)}, open=[found(1)])
+    for _ in range(2):
+        sweep.run(db, s)
+        action = actions(db)["first"]
+        press = db.one("SELECT repo FROM delegations")["repo"]
+        assert action == SHOP if keep_action else action.startswith("@unavailable/")
+        assert press == SHOP if keep_press else press.startswith("@unavailable/")
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("alias", [True, False])
+def test_inaccessible_mixed_name_recovers_each_identity_after_restart(
+    watched, monkeypatch, status, alias
+):
+    s, db, state = watched
+    if alias:
+        state.update(names={SHOP: (STORE, 1), STORE: (STORE, 1)})
+        sweep.run(db, s)
+    name = STORE if alias else SHOP
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET first_seen='2026-01-01 01:00:00'")
+    db.run(
+        "INSERT INTO prs(repo, number, title, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, 2, 'second owner', 2, 'test', '', '2026-01-01', '', '2026-01-01 02:00:00', ''), "
+        "(?, 3, 'unknown', NULL, 'test', '', '', '', '', '')",
+        name,
+        name,
+    )
+    state.update(open=[], ended={1: "error", 2: "error", 3: "error"})
+
+    def missing(*_):
+        raise inaccessible(status)
+
+    with monkeypatch.context() as m:
+        m.setattr(sweep.github, "repository", missing)
+        sweep.run(db, s)
+    assert actions(db)["first"] == "@unavailable/1"
+    assert db.one("SELECT repo FROM prs WHERE number=2")["repo"] == "@unavailable/2"
+    assert db.one("SELECT repo FROM prs WHERE number=3")["repo"].startswith("@unavailable/mixed/")
+
+    db = open_db(db.path)
+    state.update(
+        open=[{**found(1), "repo": MARKET, "url": f"https://github.com/{MARKET}/pull/1"}, found(2)],
+        ended={},
+        names={MARKET: (MARKET, 1), SHOP: (SHOP, 2)},
+    )
+    for _ in range(2):
+        sweep.run(db, s)
+        assert actions(db)["first"] == MARKET
+        rows = db.all("SELECT repo, first_seen, repo_id FROM prs ORDER BY number")
+        assert len(rows) == 3
+        assert tuple(rows[0]) == (MARKET, "2026-01-01 01:00:00", 1)
+        assert tuple(rows[1]) == (SHOP, "2026-01-01 02:00:00", 2)
+        assert rows[2]["repo_id"] is None and rows[2]["repo"].startswith("@unavailable/")
+
+
+@pytest.mark.parametrize("outcome", ["closed", "open"])
+@pytest.mark.parametrize("destination", [SHOP, MARKET])
+def test_mixed_name_unknown_pull_cannot_use_another_owners_outcome(
+    watched, monkeypatch, outcome, destination
+):
+    s, db, state = watched
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET state='closed'")
+    db.run(
+        "INSERT INTO prs(repo, number, title, state, repo_id, author, url, created, updated, first_seen, last_seen) "
+        "VALUES (?, 2, 'other', 'closed', 2, 'test', '', '', '', '', ''), "
+        "(?, 3, 'unknown', 'open', NULL, 'test', '', '', '', '', ''), "
+        "(?, 4, 'unknown', 'open', NULL, 'test', '', '', '', '', '')",
+        SHOP,
+        SHOP,
+        SHOP,
+    )
+    state.update(open=[], names={SHOP: (destination, 2)}, ended={3: outcome, 4: outcome})
+    reads = []
+    pull = sweep.github.pull
+
+    def read(*args):
+        reads.append(args)
+        return pull(*args)
+
+    def timeout(*_):
+        raise TimeoutError("unavailable metadata")
+
+    monkeypatch.setattr(sweep.github, "repository", timeout)
+    monkeypatch.setattr(sweep.github, "pull", read)
+    sweep.run(db, s)
+    assert len(reads) == 1
+    rows = db.all("SELECT repo, title, state, repo_id FROM prs WHERE number IN (3,4)")
+    assert len(rows) == 2
+    for row in rows:
+        assert row["repo"].startswith("@unavailable/mixed/")
+        assert (row["title"], row["state"], row["repo_id"]) == ("unknown", "unavailable", None)
+    assert actions(db)["first"] == "@unavailable/1"

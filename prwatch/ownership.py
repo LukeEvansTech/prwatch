@@ -6,13 +6,14 @@ import json
 import logging
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 
 from fieldkit import net
 from fieldkit.db import DB
 
 from . import github
 from .config import Settings
-from .recs import REPO, put_back
+from .recs import REPLY_KEY, REPO, put_back
 from .repos import MIXED, UNAVAILABLE, repo_history, resolve
 
 log = logging.getLogger(__name__)
@@ -167,8 +168,12 @@ class Ownership:
             return
         identity = self.known.get(name)
         # An unrelated parked ID can prompt a lookup of a brand-new name. A
-        # 404 gives no reason to detach its history unless an old alias leads here.
-        if identity is None and not any(v.lower() == name for v in self.aliases.values()):
+        # 404 gives no reason to detach its history unless there is evidence of reuse.
+        if (
+            identity is None
+            and name not in self.mixed
+            and not any(v.lower() == name for v in self.aliases.values())
+        ):
             return
         if identity is not None:
             destination = self._locate(name, identity)
@@ -177,15 +182,25 @@ class Ownership:
                 return
         else:
             destination = f"{UNAVAILABLE}{uuid.uuid4().hex}"
-        aliases = {k: destination if v.lower() == name else v for k, v in self.aliases.items()}
-        aliases[name] = destination
+        parked: dict[str, int] = {}
         with self.db.tx() as c:
-            _relocate(c, {name: destination})
+            moves = {name: destination}
+            if name in self.mixed:
+                moves, retired, parked = self._split_mixed(c, name, {})
+                destination = moves[name]
+                c.executemany(
+                    "INSERT INTO reused_names (name, repo) VALUES (?, ?)", retired.items()
+                )
+            aliases = {k: destination if v.lower() == name else v for k, v in self.aliases.items()}
+            aliases[name] = destination
+            _relocate(c, moves)
             if identity is not None:
                 _remember(c, destination, identity)
             c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(aliases),))
             c.execute("DELETE FROM unresolved_names WHERE repo = ?", (name,))
         self.aliases = aliases
+        self.mixed.discard(name)
+        self.known.update(parked)
         if identity is not None:
             self.known[destination] = self.known.pop(name)
 
@@ -279,22 +294,10 @@ class Ownership:
             # moves with its records, not into the unavailable bucket.
             for spelling, identity in claims.items():
                 if spelling in self.mixed:
-                    # Earlier passes use a name alone. The pull rows are the
-                    # only records that still identify which owner did what.
-                    detached = MIXED + uuid.uuid4().hex
-                    moves[spelling] = retired[spelling] = detached
-                    for alias, target_name in self.aliases.items():
-                        if target_name.lower() == spelling:
-                            retired[alias] = detached
-                    for key, previous_id in _split_pulls(c, spelling).items():
-                        candidates = [n for n, i in self.known.items() if i == previous_id]
-                        if previous_id in locations:
-                            moves[key] = locations[previous_id]
-                        elif len(candidates) == 1:
-                            moves[key] = candidates[0]
-                        else:
-                            moves[key] = f"{UNAVAILABLE}{previous_id}"
-                            parked[moves[key]] = previous_id
+                    separate, history, unavailable = self._split_mixed(c, spelling, locations)
+                    moves.update(separate)
+                    retired.update(history)
+                    parked.update(unavailable)
                     continue
                 if spelling in moves:
                     expected = self.known.get(spelling, identity)
@@ -337,6 +340,28 @@ class Ownership:
         self.aliases = aliases
         self.locations[repo_id] = reported
 
+    def _split_mixed(
+        self, c: sqlite3.Connection, name: str, locations: dict[int, str]
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, int]]:
+        """Detach name-only history. Identified pulls can recover independently."""
+        detached = MIXED + uuid.uuid4().hex
+        moves = {name: detached}
+        retired = {name: detached}
+        parked = {}
+        for alias, target in self.aliases.items():
+            if target.lower() == name:
+                retired[alias] = detached
+        for key, identity in _split_pulls(c, name).items():
+            candidates = [n for n, i in self.known.items() if i == identity]
+            if identity in locations:
+                moves[key] = locations[identity]
+            elif len(candidates) == 1:
+                moves[key] = candidates[0]
+            else:
+                moves[key] = f"{UNAVAILABLE}{identity}"
+                parked[moves[key]] = identity
+        return moves, retired, parked
+
     def _locate(self, name: str, identity: int) -> str:
         """An inaccessible ID keeps its history but has no actionable GitHub name."""
         try:
@@ -353,6 +378,19 @@ class Ownership:
         return f"{UNAVAILABLE}{identity}"
 
 
+def _consistent_dates(created: str, seen: str, event: str) -> bool:
+    """A legacy update could overwrite the ID and creation date but retain first_seen."""
+
+    def stamp(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    try:
+        return stamp(created) <= min(stamp(seen), stamp(event))
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
     """Stage each legacy owner's pulls and their identifiable work separately."""
     pulls = {}
@@ -361,16 +399,34 @@ def _split_pulls(c: sqlite3.Connection, name: str) -> dict[str, int]:
     ).fetchall():
         key = f"@moving/{uuid.uuid4().hex}"
         pulls[key] = identity
-        c.execute(
-            "UPDATE actions SET repo = ?1 WHERE repo = ?2 AND pr IN "
-            "(SELECT number FROM prs WHERE repo = ?2 AND repo_id = ?3) "
-            "AND why NOT GLOB 'rec-[0-9]*'",
-            (key, name, identity),
+        actions = c.execute(
+            "SELECT a.rowid, a.why, p.created, p.first_seen, a.time "
+            "FROM actions a JOIN prs p ON p.repo = a.repo AND p.number = a.pr "
+            "WHERE p.repo = ? AND p.repo_id = ?",
+            (name, identity),
+        ).fetchall()
+        c.executemany(
+            "UPDATE actions SET repo = ? WHERE rowid = ?",
+            [
+                (key, rowid)
+                for rowid, why, created, seen, when in actions
+                if not REPLY_KEY.match(why) and _consistent_dates(created, seen, when)
+            ],
         )
-        c.execute(
-            "UPDATE delegations SET repo = ?1 WHERE repo = ?2 AND key = 'pr' AND pr IN "
-            "(SELECT number FROM prs WHERE repo = ?2 AND repo_id = ?3)",
-            (key, name, identity),
+        presses = c.execute(
+            "SELECT d.rowid, p.created, p.first_seen, d.time "
+            "FROM delegations d JOIN prs p ON p.repo = d.repo AND p.number = d.pr "
+            "WHERE p.repo = ? AND p.repo_id = ? AND d.key = 'pr' AND d.entry_id = '' "
+            "AND trim(d.revision) != '' AND d.revision = p.head_sha",
+            (name, identity),
+        ).fetchall()
+        c.executemany(
+            "UPDATE delegations SET repo = ? WHERE rowid = ?",
+            [
+                (key, rowid)
+                for rowid, created, seen, when in presses
+                if _consistent_dates(created, seen, when)
+            ],
         )
         c.execute("UPDATE prs SET repo = ? WHERE repo = ? AND repo_id = ?", (key, name, identity))
     return pulls
