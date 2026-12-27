@@ -37,6 +37,9 @@ def survey(tmp_path, monkeypatch):
     monkeypatch.setenv("PRWATCH_RECOMMEND", "survey")
     s = config.load()
     items = []
+    monkeypatch.setattr(
+        sweep.github, "repository", lambda repo, token: {"repo": repo, "repo_id": 1}
+    )
     monkeypatch.setattr(sweep.github, "marked", lambda *a: [dict(i) for i in items])
     return s, open_db(s.common.db_path), items
 

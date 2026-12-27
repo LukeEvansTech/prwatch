@@ -41,13 +41,21 @@ class Ownership:
     def __init__(self, db: DB, s: Settings):
         self.db = db
         self.tokens = {o.lower(): s.token(o) for o in s.owners}
-        self.aliases = db.get("renames", {})
+        # Older sweeps could leave shop -> shop after shop -> store -> shop.
+        # The pull history at a returned name still identifies its owner.
+        aliases = db.get("renames", {})
+        self.aliases = {k: v for k, v in aliases.items() if k.lower() != v.lower()}
+        if self.aliases != aliases:
+            db.put("renames", self.aliases)
         self.known = {k: v for k, v in repo_ids(db).items() if k not in self.aliases}
         self.checked: set[str] = set()
+        self.missing: set[str] = set()
         self.failed: set[str] = set()
 
-    def pending(self, names: set[str], unwatched: set[str] | None = None) -> set[str]:
-        """Check known names on demand. Closed, inactive histories need no polling."""
+    def pending(
+        self, names: set[str], unwatched: set[str] | None = None, *, decisions: bool = False
+    ) -> set[str]:
+        """A survey can be the sole evidence of a repository, even at its first name."""
         # A survey or pass may be the first sighting of a previously unavailable ID
         # at a new name. Only look up valid repository paths on watched accounts.
         parked = any(key.startswith(UNAVAILABLE) for key in self.known)
@@ -63,8 +71,11 @@ class Ownership:
                 if known and unwatched is not None:
                     unwatched.add(name)
                 continue
-            if (known or name in self.failed or parked) and not self.check(name):
-                pending.add(name)
+            # A missing spelling may still be useful in a loop report. It cannot
+            # identify the owner of new decisions, even if a past alias is known.
+            if decisions or known or name in self.failed or parked:
+                if not self.check(name) or (decisions and name in self.missing):
+                    pending.add(name)
         return pending
 
     def _token(self, name: str) -> str:
@@ -92,6 +103,7 @@ class Ownership:
                     if not _inaccessible(exc):
                         raise
                     self._unavailable(name)
+                    self.missing.add(name)
             if read is not None:
                 self._confirm(name, read["repo"], read["repo_id"])
         except Exception as e:

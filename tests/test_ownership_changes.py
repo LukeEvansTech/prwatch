@@ -619,3 +619,133 @@ def test_removed_account_legacy_alias_destination_does_not_block_a_new_owner(ren
     sweep.run(db, s)
     assert actions(db)["new"] == SHOP
     assert actions(db)["first"].startswith("@unavailable/")
+
+
+def test_survey_at_a_new_name_moves_a_closed_repositorys_done_and_history(watched):
+    s, db, state = watched
+    issue = marked_item("issue", 5, "open", BODY)
+    state.update(open=[], ended={1: "closed"}, survey=[issue], passes=[])
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    web = "/recommendations/done"
+    [done] = forms(client, "/recommendations/acme/shop/5/1", web)
+    assert client.post(web, data=done).status_code == 303
+    state["reads"].clear()
+    state["names"] = {STORE: (STORE, 1)}
+    state["survey"] = [
+        {**issue, "number": n, "repo": STORE, "url": f"https://github.com/{STORE}/issues/{n}"}
+        for n in (5, 6)
+    ]
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE}
+    assert state["reads"] == ["repos/acme/store"]
+    [mark] = client.get("/api/v1/recommendations").json()["processed"]
+    assert mark["id"] == f"{STORE}/5/1"
+    [undo] = forms(client, "/recommendations/acme/store/5/1", web)
+    assert undo["repo_id"] == "1" and undo["undo"] == "1"
+
+
+def test_survey_only_rename_and_reuse_reject_identical_stale_presses(env, monkeypatch):
+    s, db, state = env
+    s = replace(s, recommend="survey")
+    state["open"] = []
+    issue = marked_item("issue", 5, "open", BODY)
+    items = [issue]
+    monkeypatch.setattr(sweep.github, "marked", lambda *_: items)
+    sweep.run(db, s)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    web = "/recommendations/done"
+    path = "/recommendations/acme/shop/5"
+    [old_done] = forms(client, path + "/1", web)
+    [old_delegate] = forms(client, path + "/2")
+    [first, second] = client.get("/api/v1/recommendations").json()["decisions"]
+    done = {k: v for k, v in first["done"].items() if k != "label"}
+    delegate = {k: v for k, v in second["delegate"].items() if k not in ("label", "delegated_text")}
+    assert client.post(web, data=old_done).status_code == 303
+    [undo] = forms(client, path + "/1", web)
+    items[:] = [{**issue, "repo": STORE, "url": f"https://github.com/{STORE}/issues/5"}]
+    sweep.run(db, s)
+    state["ids"] = {SHOP: 2}
+    items.append(issue)
+    sweep.run(db, s)
+
+    assert client.post(web, data=old_done).status_code == 409
+    assert client.post(web, data=undo).status_code == 409
+    assert client.post("/delegate", data=old_delegate).status_code == 409
+    assert client.post("/api/v1/delegate", json=delegate).status_code == 409
+    assert client.post("/api/v1/recommendations/done", json=done).status_code == 409
+    assert done["repo_id"] == delegate["repo_id"] == 1
+    assert db.one("SELECT repo FROM settled")["repo"] == STORE
+    [fresh] = forms(client, path + "/1", web)
+    assert fresh["repo_id"] == "2"
+    assert client.post(web, data=fresh).status_code == 303
+
+
+@pytest.mark.parametrize("spelling", [SHOP, SHOP.upper()])
+def test_legacy_return_to_the_original_name_keeps_the_pull_identity(watched, spelling):
+    s, db, state = watched
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    [old] = forms(client, "/pr/acme/shop/1")
+    assert client.post("/delegate", data=old).status_code == 303
+    db.run("DELETE FROM repositories")
+    db.put("renames", {SHOP: spelling, STORE: spelling})
+    state["names"] = {SHOP: (SHOP, 2), MARKET: (MARKET, 1)}
+    state["passes"].append(published("new", "03"))
+    sweep.run(db, s)
+    assert actions(db) == {"first": MARKET, "new": SHOP}
+    assert db.get("renames", {}) == {STORE: MARKET}
+    assert [r["repo"] for r in client.get("/delegations").json()] == [MARKET]
+    assert client.post("/delegate", data=old).status_code == 409
+
+
+def test_inaccessible_new_survey_cannot_offer_unverified_decisions(watched, monkeypatch):
+    s, db, state = watched
+    issue = marked_item("issue", 5, "open", BODY)
+    state["survey"] = [issue]
+    sweep.run(db, s)
+    state["survey"] = [{**issue, "repo": STORE, "url": f"https://github.com/{STORE}/issues/5"}]
+
+    def gone(*_):
+        raise inaccessible(404)
+
+    monkeypatch.setattr(sweep.github, "repository", gone)
+    run = sweep.run(db, s)
+    assert db.one("SELECT error FROM run_sources WHERE run_id=? AND name='recommendations'", run)[
+        "error"
+    ]
+    assert [i["repo"] for i in db.get("recommendations", {})["items"]] == [SHOP]
+
+
+def test_closed_survey_history_does_not_poll_or_block_an_open_decision(renamed, monkeypatch):
+    s, db, state = renamed
+    issue = marked_item("issue", 5, "open", BODY)
+    state["survey"] = [
+        {**issue, "repo": MARKET, "url": f"https://github.com/{MARKET}/issues/5"},
+        marked_item("issue", 4, "closed"),
+        marked_item("pr", 3, "merged"),
+        {
+            **marked_item("pr", 2, "closed"),
+            "repo": "acme/old",
+            "url": "https://github.com/acme/old/pull/2",
+        },
+    ]
+    calls = []
+
+    def metadata(repo, token):
+        calls.append(repo)
+        if repo != MARKET:
+            raise inaccessible(404)
+        assert token == s.token("acme")
+        return {"repo": MARKET, "repo_id": 3}
+
+    monkeypatch.setattr(sweep.github, "repository", metadata)
+    for _ in range(2):
+        sweep.run(db, s)
+        assert calls == [MARKET]
+        calls.clear()
+        assert [i["repo"] for i in db.get("recommendations", {})["items"]] == [
+            MARKET,
+            STORE,
+            STORE,
+            "acme/old",
+        ]

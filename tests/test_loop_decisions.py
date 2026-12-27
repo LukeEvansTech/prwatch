@@ -33,6 +33,9 @@ def survey(tmp_path, monkeypatch):
         "body": BODY,
     }
     passes = []
+    monkeypatch.setattr(
+        sweep.github, "repository", lambda repo, token: {"repo": repo, "repo_id": 1}
+    )
     monkeypatch.setattr(sweep.github, "marked", lambda *a: [item])
     monkeypatch.setattr(sweep.github, "open_prs", lambda *a: [])
     monkeypatch.setattr(sweep.logs, "passes", lambda *a: passes)
@@ -354,6 +357,7 @@ def test_renamed_survey_keeps_withdrawal_and_removes_obsolete_delegation(survey,
         "pull",
         lambda *a: {"repo": "acme/store", "repo_id": 1, "state": "open", "head_sha": "1"},
     )
+    monkeypatch.setattr(sweep.github, "repository", lambda *_: {"repo": "acme/store", "repo_id": 1})
     sweep.read_owner(db, s, "acme")
     item["body"] = BODY.replace("## 1.", "## 2.")
     sweep.read_recommendations(db, s)

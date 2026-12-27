@@ -342,7 +342,16 @@ def read_recommendations(
         if not s.token(owner):
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
-    if ownership and ownership.pending({n for i in items for n in named_repos(i)}):
+    # Issue search omits the repository ID. Verify each open decision's owner
+    # once. Historical items use the aliases we already have without polling.
+    ownership = ownership or Ownership(db, s)
+    issues: set[str] = set()
+    pulls: set[str] = set()
+    for item in items:
+        if item["state"] == "open":
+            names = issues if item["kind"] == "issue" else pulls
+            names.update(named_repos(item))
+    if ownership.pending(issues, decisions=True) or ownership.pending(pulls - issues):
         raise ValueError("repository identity not confirmed")
     renames = db.get("renames", {})
     items = [dict(i) for i in items]
