@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS repositories (
     repo_id INTEGER NOT NULL,
     reused INTEGER NOT NULL DEFAULT 0
 );
--- A confirmed change of owner whose former repository cannot yet be located.
+-- A changed or unwatched name whose ownership must be rechecked before use.
 CREATE TABLE IF NOT EXISTS unresolved_names (repo TEXT PRIMARY KEY COLLATE NOCASE);
 -- One row per pass of the loop: what it published. id is the loop's run id.
 CREATE TABLE IF NOT EXISTS passes (
@@ -126,6 +126,8 @@ def migrate(c: sqlite3.Connection) -> None:
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
     add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
+    # Old names that had no watched account to confirm their ownership on this pass.
+    add_column(c, "passes", "unwatched", "TEXT NOT NULL DEFAULT '[]'")
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):

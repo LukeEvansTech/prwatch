@@ -313,7 +313,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     @app.get("/newsletters/{pass_id}", response_class=HTMLResponse)
     def newsletter(request: Request, pass_id: str):
-        row = db.one("SELECT time, report, generation FROM passes WHERE id = ?", pass_id)
+        row = db.one("SELECT time, report, generation, unwatched FROM passes WHERE id = ?", pass_id)
         if not row:
             raise pages.not_found(NO_NEWSLETTER, "Open Newsletters", "/newsletters")
         return page(

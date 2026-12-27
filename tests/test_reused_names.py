@@ -259,7 +259,10 @@ def test_last_pull_closes_as_another_repository_takes_the_old_name(renamed, monk
 @pytest.mark.parametrize("mixed", [False, True])
 def test_old_alias_with_no_reliable_identity_waits_for_confirmation(renamed, mixed, monkeypatch):
     s, db, state = renamed
-    # Upgrade with no direct repository reads and incomplete or conflicting pull history.
+    # Upgrade with no pass bindings, no direct repository reads and incomplete pull history.
+    db.run("ALTER TABLE passes DROP COLUMN generation")
+    db.run("ALTER TABLE passes DROP COLUMN unwatched")
+    db = open_db(db.path)
     db.run("DELETE FROM repositories")
     db.run("UPDATE prs SET state = 'closed', repo_id = CASE WHEN ? THEN number END", mixed)
 
@@ -277,6 +280,7 @@ def test_old_alias_with_no_reliable_identity_waits_for_confirmation(renamed, mix
     assert not db.one("SELECT 1 FROM actions WHERE pass_id = 'new'")
     sweep.run(db, s)
     assert db.one("SELECT repo FROM actions WHERE pass_id = 'new'")["repo"] == "acme/shop"
+    assert db.one("SELECT repo FROM actions WHERE pass_id = 'old'")["repo"] == "acme/store"
 
 
 def test_unwatched_alias_allows_replays_and_other_accounts_to_progress(renamed, monkeypatch):
@@ -294,17 +298,18 @@ def test_unwatched_alias_allows_replays_and_other_accounts_to_progress(renamed, 
     monkeypatch.setattr(sweep.github, "_get", metadata)
     act = {"repo": "other/mall", "pr": 3, "action": "left", "why": "new item"}
     state["passes"].append(record("other", [act]))
-    for pending in (False, True):
-        if pending:
+    for unwatched in (False, True):
+        if unwatched:
             state["passes"].append(record("unknown", [{**act, "repo": "acme/shop"}]))
         db.put("logs_read_at", 0)
         run = sweep.run(db, s)
         logs = db.one(
             "SELECT count, partial FROM run_sources WHERE run_id = ? AND name = 'loop records'", run
         )
-        assert tuple(logs) == (2, pending)
+        assert tuple(logs) == (2 + int(unwatched), False)
         assert db.get("logs_read_at", 0) > 0
         assert {r["pass_id"]: r["repo"] for r in db.all("SELECT * FROM actions")} == {
             "old": "acme/store",
             "other": "other/mall",
+            **({"unknown": "@unavailable/acme/shop"} if unwatched else {}),
         }

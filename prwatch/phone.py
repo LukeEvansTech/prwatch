@@ -247,7 +247,9 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
 
     @app.get("/api/v1/newsletters/{pass_id}")
     def newsletter_json(pass_id: str) -> dict:
-        row = db.one("SELECT id, time, report, generation FROM passes WHERE id = ?", pass_id)
+        row = db.one(
+            "SELECT id, time, report, generation, unwatched FROM passes WHERE id = ?", pass_id
+        )
         if not row:
             raise api.Problem(404, NO_NEWSLETTER)
         report = read_report(db, row)

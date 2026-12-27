@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from fieldkit.db import DB
@@ -11,7 +12,7 @@ DELEGATION_DAYS = 7  # a delegation not acted on in this time has to be made aga
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)")
 
 
-def pass_names(db: DB, generation: int) -> dict[str, str]:
+def pass_names(db: DB, generation: int, unwatched: str) -> dict[str, str]:
     """The first reuse after this pass was read tells us which repository it meant."""
     names = db.get("renames", {})
     for row in db.all(
@@ -19,6 +20,9 @@ def pass_names(db: DB, generation: int) -> dict[str, str]:
         generation,
     ):
         names[row["name"].lower()] = row["repo"]
+    # A removed account may already have given up its name. Never credit work
+    # first seen in that gap to the former owner, even on a replay after rewatching.
+    names.update((name, UNAVAILABLE + name) for name in json.loads(unwatched))
     return names
 
 

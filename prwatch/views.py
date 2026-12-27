@@ -342,7 +342,7 @@ def hand_over(
 def read_report(db: DB, row) -> dict:
     """Resolve the names as this pass meant them, leaving the published report intact."""
     report = json.loads(row["report"])
-    names = pass_names(db, row["generation"])
+    names = pass_names(db, row["generation"], row["unwatched"])
     needs = report.get("needs_you") or []
     ids = repo_ids(db) if needs else {}
     for need in needs:
@@ -363,7 +363,9 @@ def read_report(db: DB, row) -> dict:
 
 
 def latest_report(db: DB, configured: bool = False) -> tuple[dict, str]:
-    row = db.one("SELECT report, time, generation FROM passes ORDER BY time DESC LIMIT 1")
+    row = db.one(
+        "SELECT report, time, generation, unwatched FROM passes ORDER BY time DESC LIMIT 1"
+    )
     if not row:
         return {}, ""
     report = read_report(db, row)

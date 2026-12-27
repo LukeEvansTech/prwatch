@@ -46,23 +46,25 @@ class Ownership:
         self.checked: set[str] = set()
         self.failed: set[str] = set()
 
-    def pending(self, names: set[str]) -> set[str]:
+    def pending(self, names: set[str], unwatched: set[str] | None = None) -> set[str]:
         """Check known names on demand. Closed, inactive histories need no polling."""
         # A survey or pass may be the first sighting of a previously unavailable ID
         # at a new name. Only look up valid repository paths on watched accounts.
         parked = any(key.startswith(UNAVAILABLE) for key in self.known)
+        targets = {v.lower() for v in self.aliases.values()}
         pending = set()
         for name in names:
             if not REPO.fullmatch(name) or not all(part.strip(".") for part in name.split("/")):
                 continue
-            if (
-                name in self.known
-                or name in self.aliases
-                or name in self.failed
-                or (parked and name.split("/")[0] in self.tokens)
-            ):
-                if not self.check(name):
-                    pending.add(name)
+            known = name in self.known or name in self.aliases or name in targets
+            if name.split("/")[0] not in self.tokens:
+                # A removed account can still appear in the loop's reports. Keep its
+                # last binding, but withhold presses until the account is read again.
+                if known and unwatched is not None:
+                    unwatched.add(name)
+                continue
+            if (known or name in self.failed or parked) and not self.check(name):
+                pending.add(name)
         return pending
 
     def _token(self, name: str) -> str:
@@ -105,6 +107,10 @@ class Ownership:
         if name in self.aliases:
             return
         identity = self.known.get(name)
+        # An unrelated parked ID can prompt a lookup of a brand-new name. A
+        # 404 gives no reason to detach its history unless an old alias leads here.
+        if identity is None and not any(v.lower() == name for v in self.aliases.values()):
+            return
         destination = f"{UNAVAILABLE}{identity or uuid.uuid4().hex}"
         aliases = {k: destination if v.lower() == name else v for k, v in self.aliases.items()}
         aliases[name] = destination
@@ -140,7 +146,9 @@ class Ownership:
                 and former not in (name, target)
                 and former not in self.known
             ):
-                if not self.check(former):
+                if former.split("/")[0] not in self.tokens:
+                    self._unavailable(former)
+                elif not self.check(former):
                     raise ValueError("unconfirmed former owner")
 
         # Follow occupied destinations by ID before moving anything. A swap closes

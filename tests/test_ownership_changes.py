@@ -482,3 +482,140 @@ def test_reused_name_transferred_outside_cannot_inherit_buttons(watched):
     assert client.post("/delegate", data=old).status_code == 409
     assert all(row["repo"] == STORE for row in client.get("/delegations").json())
     assert actions(db) == {"first": STORE}
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_unrelated_parked_owner_does_not_detach_a_first_seen_name(watched, monkeypatch, status):
+    s, db, state = watched
+    state["names"] = {SHOP: (SHOP, 2)}
+
+    def gone(*_):
+        raise inaccessible(status)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.github, "repository", gone)
+        sweep.run(db, s)
+        assert actions(db)["first"] == "@unavailable/1"
+        item = {"repo": MARKET, "pr": 3, "action": "fixed", "why": "new"}
+        need = {"url": f"https://github.com/{MARKET}/pull/3", "key": "plan", "title": "New"}
+        fresh = record("fresh", [item], {"needs_you": [need]})
+        state["passes"].append({**fresh, "_time": "2026-01-03T12:00:00Z"})
+        sweep.run(db, s)
+        client = TestClient(create_app(s, db), follow_redirects=False)
+        [shown] = client.get("/api/v1/needs").json()["needs_you"]
+        assert shown["url"] == need["url"]
+        assert shown["delegate"]["repo"] == MARKET
+        [button] = forms(client, "/")
+        assert client.post("/delegate", data=button).status_code == 303
+    state["names"][MARKET] = (MARKET, 3)
+    state["passes"].append(record("later", [item]))
+    sweep.run(db, s)
+    assert actions(db) == {"first": "@unavailable/1", "fresh": MARKET, "later": MARKET}
+    assert [r["repo"] for r in client.get("/delegations").json()] == [MARKET]
+
+
+@pytest.mark.parametrize("removed", [SHOP, STORE])
+def test_removed_account_does_not_drop_the_rest_of_a_pass(renamed, monkeypatch, removed):
+    s, db, state = renamed
+    s = replace(s, owners=("other",), tokens={"other": "o" * 8}, recommend="")
+    watched_repo = "other/park"
+    state["open"] = []
+    state["passes"].append(
+        {
+            **record(
+                "mixed",
+                [
+                    {"repo": r, "pr": 3, "action": "fixed", "why": "work"}
+                    for r in (removed, watched_repo)
+                ],
+                {
+                    "needs_you": [
+                        {"url": f"https://github.com/{r}/pull/3", "key": "plan", "title": r}
+                        for r in (removed, watched_repo)
+                    ]
+                },
+            ),
+            "_time": "2026-01-04T12:00:00Z",
+        }
+    )
+
+    def no_lookup(*_):
+        pytest.fail("must not look up a removed account")
+
+    monkeypatch.setattr(sweep.github, "repository", no_lookup)
+    client = TestClient(create_app(s, db), follow_redirects=False)
+    for _ in range(2):
+        db.put("logs_read_at", 0)
+        run_id = sweep.run(db, s)
+        assert db.get("logs_read_at", 0) > 0
+        assert db.one("SELECT * FROM actions WHERE pass_id='mixed' AND repo=?", watched_repo)
+        assert not db.one(
+            "SELECT partial FROM run_sources WHERE run_id=? AND name='loop records'", run_id
+        )["partial"]
+        [old, fresh] = client.get("/api/v1/needs").json()["needs_you"]
+        assert old["delegate"] is None
+        assert fresh["delegate"]["repo"] == watched_repo
+    [button] = forms(client, "/")
+    assert client.post("/delegate", data=button).status_code == 303
+    assert [r["repo"] for r in client.get("/delegations").json()] == [watched_repo]
+
+
+def test_unwatched_alias_cannot_apply_new_actions_to_another_watched_account(renamed, monkeypatch):
+    s, db, state = renamed
+    alias = "outside/store"
+    db.put("renames", {SHOP: STORE, alias: STORE})
+    state["passes"].append(
+        {
+            **record(
+                "cross",
+                [{"repo": alias, "pr": 5, "action": "done", "why": "rec-1 fixed"}],
+                {
+                    "needs_you": [
+                        {
+                            "title": "Look",
+                            "actions": [{"url": f"https://github.com/{alias}/pull/1"}],
+                        }
+                    ]
+                },
+            ),
+            "_time": "2026-01-04T12:00:00Z",
+        }
+    )
+    for _ in range(2):
+        sweep.run(db, s)
+        assert actions(db)["first"] == STORE
+        assert actions(db)["cross"] != STORE
+        assert not db.one("SELECT * FROM settled WHERE repo = ?", STORE)
+        [item] = views.latest_report(db)[0]["needs_you"]
+        assert not item["actions"][0].get("url")
+
+    # Re-adding the account discovers a replacement. Replaying the gap does
+    # not assign its decisions to either owner, even under an identical URL.
+    s = replace(s, owners=("acme", "outside"), tokens={**s.tokens, "outside": "o" * 8})
+
+    def lookup(repo, token):
+        if repo != alias or token != s.token("outside"):
+            pytest.fail("wrong account")
+        return {"repo": alias, "repo_id": 2}
+
+    monkeypatch.setattr(sweep.github, "repository", lookup)
+    state["passes"].append(
+        record("later", [{"repo": alias, "pr": 5, "action": "left", "why": "new"}])
+    )
+    sweep.run(db, s)
+    assert actions(db) == {"first": STORE, "cross": "@unavailable/" + alias, "later": alias}
+    assert not db.one("SELECT * FROM unresolved_names")
+    assert not db.one("SELECT * FROM settled")
+
+
+def test_removed_account_legacy_alias_destination_does_not_block_a_new_owner(renamed):
+    s, db, state = renamed
+    db.run("DELETE FROM repositories")
+    db.run("UPDATE prs SET repo='outside/store', repo_id=NULL")
+    db.run("UPDATE actions SET repo='outside/store'")
+    db.put("renames", {SHOP: "outside/store"})
+    state["names"][SHOP] = (SHOP, 2)
+    state["passes"].append(published("new", "03"))
+    sweep.run(db, s)
+    assert actions(db)["new"] == SHOP
+    assert actions(db)["first"].startswith("@unavailable/")

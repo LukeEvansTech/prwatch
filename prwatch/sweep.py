@@ -179,7 +179,7 @@ def store_pass(
         ):
             return False
         pass_id = str(rec.get("id") or rec["rec"])
-        saved = db.one("SELECT generation FROM passes WHERE id = ?", pass_id)
+        saved = db.one("SELECT generation, unwatched FROM passes WHERE id = ?", pass_id)
         report = body["report"]
         lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
         if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
@@ -190,6 +190,7 @@ def store_pass(
             buttons = item.get("actions") or []
             if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
                 return False
+        removed: set[str] = set()
         if ownership and not saved:
             # A first read needs confirmation even if only a nested button names a repo.
             links = [link for i in lists[0] + lists[1] for link in i.get("actions") or []]
@@ -199,7 +200,8 @@ def store_pass(
                     for group in [body["actions"], *lists, links]
                     for item in group
                     for name in named_repos(item)
-                }
+                },
+                removed,
             )
             if pending:
                 if deferred is not None:
@@ -212,7 +214,8 @@ def store_pass(
                 "generation"
             ]
         )
-        renames = pass_names(db, generation)
+        unwatched = saved["unwatched"] if saved else json.dumps(sorted(removed))
+        renames = pass_names(db, generation, unwatched)
         actions = [
             (
                 pass_id,
@@ -239,7 +242,15 @@ def store_pass(
     with db.tx() as c:  # one pass is stored whole or not at all
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
-            found = [(a, re.match(r"rec-(\d{1,3})\b", a[6])) for a in actions if a[5] == "done"]
+            c.executemany(
+                "INSERT OR IGNORE INTO unresolved_names VALUES (?)", [(n,) for n in removed]
+            )
+            blocked = {UNAVAILABLE + n for n in removed}
+            found = [
+                (a, re.match(r"rec-(\d{1,3})\b", a[6]))
+                for a in actions
+                if a[5] == "done" and a[3] not in blocked
+            ]
             # Log pages can arrive newest first. Compare only loop passes.
             # A later manual mark can belong to another version of the section.
             c.executemany(
@@ -251,8 +262,8 @@ def store_pass(
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(
-            "INSERT OR REPLACE INTO passes (id, time, report, generation) VALUES (?, ?, ?, ?)",
-            (pass_id, rec["_time"], report, generation),
+            "INSERT OR REPLACE INTO passes (id, time, report, generation, unwatched) VALUES (?, ?, ?, ?, ?)",
+            (pass_id, rec["_time"], report, generation, unwatched),
         )
         c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
         c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
@@ -309,10 +320,8 @@ def read_logs(db: DB, s: Settings, ownership: Ownership | None = None) -> tuple[
     deferred: set[str] = set()
     stored = [store_pass(db, r, ownership, deferred) for r in published]
     count = sum(stored) + store_loop_runs(db, records)
-    # Retry unconfirmed names on watched accounts. An account removed from settings
-    # cannot be checked and must not pin the log window indefinitely.
-    watched = {o.lower() for o in s.owners}
-    if not any(name.split("/")[0] in watched for name in deferred):
+    # Only watched names whose identity could be confirmed on retry are deferred.
+    if not deferred:
         db.put("logs_read_at", began)
     return count, not all(stored)
 
