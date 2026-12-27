@@ -98,7 +98,10 @@ def test_a_write_from_our_own_page_or_with_no_browser_headers_is_accepted(guarde
     app, db, started = guarded
     client = TestClient(app, base_url=OURS)
     need = {"key": "shop-plan", "title": "Plan"}
-    db.run("INSERT INTO passes VALUES ('p', '2026-01-01', ?)", json.dumps({"needs_you": [need]}))
+    db.run(
+        "INSERT INTO passes (id, time, report) VALUES ('p', '2026-01-01', ?)",
+        json.dumps({"needs_you": [need]}),
+    )
     for path, kw in WRITES:
         if path == "/delegate":
             kw = {"data": {**kw["data"], "entry_id": views.entry_id(need)}}
@@ -122,7 +125,7 @@ def test_the_phone_delegate_refuses_another_site_and_takes_a_client_with_no_brow
 ):
     app, db, _ = guarded
     db.run(
-        "INSERT INTO passes VALUES ('p', '2026-01-01T00:00:00Z', ?)",
+        "INSERT INTO passes (id, time, report) VALUES ('p', '2026-01-01T00:00:00Z', ?)",
         json.dumps({"needs_you": [{"title": "Plan", "key": "shop-plan"}]}),
     )
     body = {"repo": "", "pr": 0, "key": "shop-plan"}

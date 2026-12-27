@@ -7,7 +7,6 @@ have come from a signed-in page. The list does not say who pressed the button.""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import threading
 from pathlib import Path
@@ -58,6 +57,7 @@ from .views import (
     CHECKS,
     ITEMS,
     NO_NEWSLETTER,
+    NOT_HANDED,
     OUTCOME_TONES,
     WHO,
     acted,
@@ -75,6 +75,7 @@ from .views import (
     pass_item,
     pr_target,
     pull_words,
+    read_report,
     replies_for,
     source_item,
 )
@@ -310,11 +311,11 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
 
     @app.get("/newsletters/{pass_id}", response_class=HTMLResponse)
     def newsletter(request: Request, pass_id: str):
-        row = db.one("SELECT time, report FROM passes WHERE id = ?", pass_id)
+        row = db.one("SELECT time, report, generation FROM passes WHERE id = ?", pass_id)
         if not row:
             raise pages.not_found(NO_NEWSLETTER, "Open Newsletters", "/newsletters")
         return page(
-            request, "newsletter.html", "news", report=json.loads(row["report"]), when=row["time"]
+            request, "newsletter.html", "news", report=read_report(db, row), when=row["time"]
         )
 
     @app.get("/lessons", response_class=HTMLResponse)
@@ -375,7 +376,20 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         repo, number, key = handed(
             form.get("repo", ""), form.get("pr", "0"), form.get("key", ""), revision, entry
         )
-        hand_over(db, s, repo, number, key, phone=False, revision=revision, entry=entry)
+        repo_id = form.get("repo_id")
+        if repo_id is not None and not re.fullmatch(r"[1-9][0-9]{0,18}", repo_id):
+            raise HTTPException(400, NOT_HANDED)
+        hand_over(
+            db,
+            s,
+            repo,
+            number,
+            key,
+            phone=False,
+            revision=revision,
+            entry=entry,
+            repo_id=int(repo_id) if repo_id else None,
+        )
         ok = back.startswith("/") and not back.startswith("//") and "\\" not in back
         return RedirectResponse(back if ok else "/", status_code=303)
 

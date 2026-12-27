@@ -60,6 +60,7 @@ from .views import (
     parse_time,
     pr_target,
     pull_page,
+    read_report,
     replies_for,
 )
 
@@ -237,10 +238,10 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
 
     @app.get("/api/v1/newsletters/{pass_id}")
     def newsletter_json(pass_id: str) -> dict:
-        row = db.one("SELECT id, time, report FROM passes WHERE id = ?", pass_id)
+        row = db.one("SELECT id, time, report, generation FROM passes WHERE id = ?", pass_id)
         if not row:
             raise api.Problem(404, NO_NEWSLETTER)
-        report = json.loads(row["report"])
+        report = read_report(db, row)
         return {
             "id": row["id"],
             "day": str(report.get("date") or row["time"][:10]),
@@ -339,14 +340,28 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
             raise api.Problem(400, BODY) from exc
         if (
             not isinstance(body, dict)
-            or set(body) - {"revision", "entry_id"} != {"repo", "pr", "key"}
-            or not all(isinstance(v, str) for k, v in body.items() if k != "pr")
+            or set(body) - {"revision", "entry_id", "repo_id"} != {"repo", "pr", "key"}
+            or not all(isinstance(v, str) for k, v in body.items() if k not in ("pr", "repo_id"))
             or type(body["pr"]) is not int  # pylint: disable=unidiomatic-typecheck  # not a bool
         ):
             raise api.Problem(400, BODY)
+        if "repo_id" in body:
+            value = body["repo_id"]
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise api.Problem(400, BODY)
         revision, entry = body.get("revision"), body.get("entry_id")
         repo, number, key = handed(body["repo"], str(body["pr"]), body["key"], revision, entry)
-        when = hand_over(db, s, repo, number, key, phone=True, revision=revision, entry=entry)
+        when = hand_over(
+            db,
+            s,
+            repo,
+            number,
+            key,
+            phone=True,
+            revision=revision,
+            entry=entry,
+            repo_id=body.get("repo_id"),
+        )
         return {"delegated_text": delegated_text(when), "message": DELEGATED}
 
     @app.post("/api/v1/recommendations/done")

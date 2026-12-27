@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS passes (
     time TEXT NOT NULL,
     report TEXT NOT NULL
 );
+-- Each time a name is taken by another repository, remember where it led before.
+-- Passes already read keep that meaning, even if their records arrive again.
+CREATE TABLE IF NOT EXISTS reused_names (
+    generation INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    repo TEXT NOT NULL COLLATE NOCASE
+);
 -- What a pass did to one pull request.
 CREATE TABLE IF NOT EXISTS actions (
     pass_id TEXT NOT NULL,
@@ -109,6 +116,7 @@ def migrate(c: sqlite3.Connection) -> None:
     """Columns added after the first release go here, one ``add_column`` each."""
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
+    add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
     add_column(c, "settled", "decision_id", "TEXT")
     # A later pass may refer to a replacement section. Keep the verified mark until we know.
     if add_column(c, "settled", "pending_time", "TEXT"):

@@ -32,7 +32,7 @@
   <input type="hidden" name="repo" value="{{ b['repo'] }}">
   <input type="hidden" name="pr" value="{{ b['pr'] }}">
   <input type="hidden" name="key" value="{{ b['key'] }}">
-  {% for name in ("revision", "entry_id") if b.get(name) %}<input type="hidden" name="{{ name }}" value="{{ b[name] }}">{% endfor %}
+  {% for name in ("revision", "entry_id", "repo_id") if b.get(name) %}<input type="hidden" name="{{ name }}" value="{{ b[name] }}">{% endfor %}
   <input type="hidden" name="back" value="{{ back }}">
   {% if b["repo"] %}<span class="muted">{{ b["repo"] }}#{{ b["pr"] }}</span>{% endif %}
   {% if b["when"] %}

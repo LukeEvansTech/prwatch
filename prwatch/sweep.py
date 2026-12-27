@@ -20,6 +20,7 @@ from fieldkit.db import DB
 from . import github, logs, opener, recs
 from .config import Settings
 from .recs import is_number, remember
+from .repos import mentions, pass_names, repo_ids, resolve
 
 log = logging.getLogger(__name__)
 # A sweep counts when it finished and read at least one account's pull requests. An account
@@ -37,7 +38,9 @@ def _why(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"[:300]
 
 
-def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
+def read_owner(
+    db: DB, s: Settings, owner: str, uncertain: set[str] | None = None
+) -> tuple[int, bool]:
     """Store one account's open pull requests; (how many, whether anything was skipped)."""
     token = s.token(owner)
     if not token:
@@ -45,17 +48,33 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
     found = github.open_prs(owner, token)
     stamp, partial = runs.now(), False
     followed: set[str] = set()
+    aliases = db.get("renames", {})
+    if uncertain:
+        # A search hit under a former name needs a direct read before other sources
+        # can safely use that name. A failed account search leaves its aliases uncertain.
+        listed = {p["repo"].lower() for p in found}
+        uncertain.difference_update(
+            name for name in aliases if name.startswith(owner.lower() + "/") and name not in listed
+        )
     for p in found:
         try:
-            # The name the search gave is the one it is stored under, whatever it is now.
+            # Search may lag behind a redirect we have already followed.
             read = github.pull(p["repo"], p["number"], token)
+            if uncertain:
+                uncertain.discard(p["repo"].lower())
             p.update({**read, "repo": p["repo"]})
             if read["repo"].lower() == p["repo"].lower() and p["repo"] not in followed:
                 followed.add(p["repo"])
                 _follow(db, read["repo_id"], p["repo"], token)
+            elif aliases.get(p["repo"].lower(), "").lower() == read["repo"].lower():
+                resolve(p, aliases)
             p["checks"], p["failing"] = github.checks(p["repo"], p["head_sha"], token)
         except Exception as e:  # pylint: disable=broad-exception-caught
             log.warning("%s#%s not read in full: %s", p["repo"], p["number"], _why(e))
+            if p["repo"].lower() in aliases and "repo_id" not in p:
+                # A search hit alone cannot tell a redirect from a different repository.
+                partial = True
+                continue
             # Checks belong to one commit. Without a fresh read they are unknown, not whatever
             # an earlier commit showed.
             p["checks"], p["failing"], partial = "", "", True
@@ -110,6 +129,16 @@ def read_owner(db: DB, s: Settings, owner: str) -> tuple[int, bool]:
 def _follow(db: DB, repo_id: int, name: str, token: str) -> None:
     """Bring what is stored for a repository under any earlier name to the name it has now: a
     pull request closed before a rename and reopened after it is one pull request."""
+    names = db.get("renames", {})
+    if previous := names.get(name.lower()):
+        old_id = repo_ids(db).get(previous.lower())
+        if old_id is not None and old_id != repo_id:
+            # Only a direct read at this name establishes a new owner. End its redirect
+            # for new records and retain the old destination for all earlier passes.
+            del names[name.lower()]
+            with db.tx() as c:
+                c.execute("INSERT INTO reused_names (name, repo) VALUES (?, ?)", (name, previous))
+                c.execute("UPDATE kv SET value = ? WHERE key = 'renames'", (json.dumps(names),))
     db.run("UPDATE prs SET repo_id = ? WHERE repo = ? AND repo_id IS NULL", repo_id, name)
     for row in db.all(
         "SELECT repo, MIN(number) number FROM prs WHERE repo_id = ? AND repo != ? GROUP BY repo",
@@ -130,8 +159,17 @@ def _renamed(db: DB, old: str, new: str) -> None:
     # Remembered, because the log store still holds passes that name the old repository and
     # every read stores them again. Earlier names that led to the old one now lead to the new.
     names = {k: new if v.lower() == old.lower() else v for k, v in db.get("renames", {}).items()}
-    db.put("renames", {**names, old.lower(): new})
+    names.pop(new.lower(), None)  # a repository can return to its original name
+    names[old.lower()] = new
     with db.tx() as c:
+        c.execute("INSERT OR REPLACE INTO kv VALUES ('renames', ?)", (json.dumps(names),))
+        c.execute("UPDATE reused_names SET repo = ? WHERE repo = ?", (new, old))
+        # The survey may not refresh this time. Its cached decisions follow their repository.
+        saved = db.get("recommendations", {})
+        for item in saved.get("items") or []:
+            resolve(item, names)
+        if saved:
+            c.execute("UPDATE kv SET value = ? WHERE key = 'recommendations'", (json.dumps(saved),))
         c.execute("UPDATE actions SET repo = ? WHERE repo = ?", (new, old))
         c.execute(
             "INSERT INTO put_backs SELECT ?, pr, n, decision_id, time FROM put_backs WHERE repo = ? "
@@ -153,7 +191,11 @@ def _renamed(db: DB, old: str, new: str) -> None:
             "DELETE FROM prs WHERE repo = ? AND number IN (SELECT number FROM prs WHERE repo = ?)",
             (old, new),
         )
-        c.execute("UPDATE prs SET repo = ? WHERE repo = ?", (new, old))
+        c.execute(
+            "UPDATE prs SET repo = ?, url = 'https://github.com/' || ? || '/pull/' || number "
+            "WHERE repo = ?",
+            (new, new, old),
+        )
 
 
 def _store(db: DB, p: dict, stamp: str) -> None:
@@ -177,14 +219,19 @@ def _store(db: DB, p: dict, stamp: str) -> None:
     )
 
 
-def store_pass(db: DB, rec: dict) -> bool:
-    """One published pass; False when the record is not in the agreed shape."""
-    renames = db.get("renames", {})
+def store_pass(db: DB, rec: dict, uncertain: set[str] | None = None) -> bool:
+    """Skip a malformed pass or one whose repository cannot yet be identified."""
     try:
         body = json.loads(rec["pass"])
         if not all(is_number(a["pr"]) for a in body["actions"]):
             return False
         pass_id = str(rec.get("id") or rec["rec"])
+        generation = db.one(
+            "SELECT COALESCE((SELECT generation FROM passes WHERE id = ?), "
+            "(SELECT MAX(generation) FROM reused_names), 0) AS generation",
+            pass_id,
+        )["generation"]
+        renames = pass_names(db, generation)
         actions = [
             (
                 pass_id,
@@ -213,6 +260,10 @@ def store_pass(db: DB, rec: dict) -> bool:
             buttons = item.get("actions") or []
             if not isinstance(buttons, list) or not all(isinstance(b, dict) for b in buttons):
                 return False
+        if uncertain and any(
+            mentions(item, uncertain) for group in [body["actions"], *lists] for item in group
+        ):
+            return False
         report = json.dumps(report)
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return False
@@ -233,8 +284,8 @@ def store_pass(db: DB, rec: dict) -> bool:
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(
-            "INSERT OR REPLACE INTO passes (id, time, report) VALUES (?, ?, ?)",
-            (pass_id, rec["_time"], report),
+            "INSERT OR REPLACE INTO passes (id, time, report, generation) VALUES (?, ?, ?, ?)",
+            (pass_id, rec["_time"], report, generation),
         )
         c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
         c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
@@ -278,7 +329,7 @@ def store_loop_runs(db: DB, records: list[dict]) -> int:
     return len(merged)
 
 
-def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
+def read_logs(db: DB, s: Settings, uncertain: set[str] | None = None) -> tuple[int, bool]:
     if not s.logs_url:
         raise ValueError("no log store configured")
     # Back to the last good read, with overlap; the first read, or one after a long gap, takes
@@ -288,9 +339,10 @@ def read_logs(db: DB, s: Settings) -> tuple[int, bool]:
     began = time.time()
     published = logs.passes(s.logs_url, s.loop, window)
     records = logs.loop_runs(s.logs_url, s.loop, window)
-    stored = [store_pass(db, r) for r in published]
+    stored = [store_pass(db, r, uncertain) for r in published]
     count = sum(stored) + store_loop_runs(db, records)
-    db.put("logs_read_at", began)
+    if not uncertain or all(stored):  # retry any pass waiting for a repository ID
+        db.put("logs_read_at", began)
     return count, not all(stored)
 
 
@@ -301,7 +353,9 @@ def read_lessons(db: DB, s: Settings) -> tuple[int, bool]:
     return 1, False
 
 
-def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
+def read_recommendations(
+    db: DB, s: Settings, uncertain: set[str] | None = None
+) -> tuple[int, bool]:
     """Every account or none: one that failed would read as "nothing left to decide"."""
     items: list[dict] = []
     for owner in s.owners:
@@ -309,8 +363,11 @@ def read_recommendations(db: DB, s: Settings) -> tuple[int, bool]:
             raise ValueError(f"no token for {owner}")
         items += github.marked(owner, s.recommend, s.token(owner))
     renames = db.get("renames", {})
-    items = [{**i, "repo": renames.get(i["repo"].lower(), i["repo"])} for i in items]
+    if uncertain and any(mentions(i, uncertain) for i in items):
+        raise ValueError("repository identity not confirmed")
+    items = [dict(i) for i in items]
     for i in items:
+        resolve(i, renames)
         if i["kind"] == "pr":
             i["sources"] = recs.sources(i.get("body") or "", i["repo"])
         elif i["kind"] == "issue" and i["state"] == "open":
@@ -353,14 +410,15 @@ def _failed_before(db: DB, run_id: int) -> bool:
 
 def _run(db: DB, s: Settings, trigger: str) -> int:
     run_id, read = 0, False
+    uncertain = set(db.get("renames", {}))
     jobs: list[tuple[str, Callable[[], tuple[int, bool]]]] = [
-        (f"github:{o}", lambda o=o: read_owner(db, s, o)) for o in s.owners  # type: ignore[misc]
+        (f"github:{o}", lambda o=o: read_owner(db, s, o, uncertain)) for o in s.owners  # type: ignore[misc]
     ]
-    jobs.append(("loop records", lambda: read_logs(db, s)))
+    jobs.append(("loop records", lambda: read_logs(db, s, uncertain)))
     if s.lessons_repo:
         jobs.append(("lessons", lambda: read_lessons(db, s)))
     if s.recommend:
-        jobs.append(("recommendations", lambda: read_recommendations(db, s)))
+        jobs.append(("recommendations", lambda: read_recommendations(db, s, uncertain)))
     try:
         run_id = runs.start(db, trigger)
         for name, job in jobs:

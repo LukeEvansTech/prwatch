@@ -12,6 +12,8 @@ from collections import Counter
 from fieldkit import pages
 from fieldkit.db import DB, fingerprint
 
+from .repos import repo_ids
+
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NUMBER = 9_999_999
 PAGE = 100
@@ -221,7 +223,10 @@ def rec_target(i: dict, d: dict | None = None) -> dict | None:
     else:
         text = i["title"].strip() + "\n" + i["body"].strip().replace("\r\n", "\n")
         key, revision = "rec", fingerprint(text)
-    return {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
+    t = {"repo": i["repo"], "pr": i["number"], "key": key, "revision": revision}
+    if i.get("repo_id"):
+        t["repo_id"] = i["repo_id"]
+    return t
 
 
 def blocked_targets(repo: str, number: int, sections: list[dict]) -> set[tuple[str, int, str]]:
@@ -356,7 +361,9 @@ def recommendations(db: DB, configured: bool = True) -> dict:
         )
     }
     marked = []
+    ids = repo_ids(db) if waiting else {}
     for i in waiting:
+        i["repo_id"] = ids.get(i["repo"].lower())
         if "decisions" not in i:  # A survey saved before the first sweep on this version.
             i["decisions"] = [dict(d) for d in _read_issue(i["body"], i["repo"])]
         for d in i["decisions"]:
