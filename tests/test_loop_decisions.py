@@ -434,6 +434,22 @@ def test_correcting_one_pass_keeps_an_independent_completion(survey, later):
     assert web.recommendations(db)["done"][0]["closed"] == later
 
 
+def test_corrected_time_before_put_back_cannot_close_the_decision(survey):
+    s, db, item, _ = survey
+    sweep.store_pass(db, loop_done("first", "2026-01-02T00:00:00Z"))
+    sweep.read_recommendations(db, s)
+    decision = web.recommendations(db)["waiting"][0]["decisions"][1]
+    create_app(s, db).state.settle(item["repo"], 5, 2, decision["decision_id"], undo=True)
+    db = open_db(s.common.db_path)
+    event = loop_done("later", "2099-01-05T00:00:00Z")
+    sweep.store_pass(db, event)
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 1
+    sweep.store_pass(db, event, signed_at="2026-01-05T00:00:00Z")
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 2
+
+
 def test_correcting_a_pass_does_not_undo_put_back(survey):
     s, db, item, _ = survey
     event = loop_done("one", "2026-01-02T12:05:00Z")

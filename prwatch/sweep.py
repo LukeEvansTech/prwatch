@@ -359,7 +359,10 @@ def _correct_completions(c: sqlite3.Connection, pass_id: str) -> None:
                     (source, stamp)
                     for source, stamp in sorted(matches, key=lambda pair: pair[0] != pass_id)
                     if c.execute(
-                        "SELECT julianday(?) > julianday(?)", (stamp, row["verified_revision"])
+                        "SELECT julianday(?1) > julianday(?2) AND NOT EXISTS "
+                        "(SELECT 1 FROM put_backs WHERE repo = ?3 AND pr = ?4 AND n = ?5 "
+                        "AND decision_id = ?6 AND julianday(time) >= julianday(?1))",
+                        (stamp, row["verified_revision"], *key, row["decision_id"]),
                     ).fetchone()[0]
                 ),
                 None,
