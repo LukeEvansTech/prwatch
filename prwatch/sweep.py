@@ -12,12 +12,13 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from typing import Callable
 
 from fieldkit import notify, runs
 from fieldkit.db import DB
 
-from . import github, logs, opener, recs
+from . import github, logs, opener, recs, signed
 from .config import Settings
 from .ownership import Ownership
 from .recs import is_number, remember
@@ -179,10 +180,16 @@ def _store(db: DB, p: dict, stamp: str) -> None:
 
 
 def store_pass(
-    db: DB, rec: dict, ownership: Ownership | None = None, deferred: set[str] | None = None
+    db: DB,
+    rec: dict,
+    ownership: Ownership | None = None,
+    deferred: set[str] | None = None,
+    signed_at: str = "",
 ) -> bool:
-    """Skip a malformed pass or one whose repository cannot yet be identified."""
+    """Skip a malformed pass or one whose repository cannot yet be identified. A pass is dated
+    by ``signed_at``, the time in a signature that was checked, else by the log store's time."""
     try:
+        at = signed_at or rec["_time"]
         body = json.loads(rec["pass"])
         if not all(
             is_number(a["pr"]) and not str(a["repo"]).lower().startswith(UNAVAILABLE)
@@ -190,7 +197,11 @@ def store_pass(
         ):
             return False
         pass_id = str(rec.get("id") or rec["rec"])
-        saved = db.one("SELECT generation, unwatched FROM passes WHERE id = ?", pass_id)
+        saved = db.one("SELECT generation, unwatched, signed_at FROM passes WHERE id = ?", pass_id)
+        # A pass sent twice is two records with one id, read in any order: the one signed last
+        # stays, and a signed one is not replaced by one that was not checked.
+        if saved and saved["signed_at"] > signed_at:
+            return True
         report = body["report"]
         lists = [report.get(k) or [] for k in ("needs_you", "majors", "handwritten")]
         if not all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists):
@@ -247,7 +258,7 @@ def store_pass(
             (
                 pass_id,
                 n,
-                rec["_time"],
+                at,
                 address(n, a),
                 a["pr"],
                 str(a["action"]),
@@ -290,8 +301,9 @@ def store_pass(
                 [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
             )
         c.execute(
-            "INSERT OR REPLACE INTO passes (id, time, report, generation, unwatched) VALUES (?, ?, ?, ?, ?)",
-            (pass_id, rec["_time"], report, generation, unwatched),
+            "INSERT OR REPLACE INTO passes (id, time, report, generation, unwatched, signed_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (pass_id, at, report, generation, unwatched, signed_at),
         )
         c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
         c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
@@ -346,7 +358,21 @@ def read_logs(db: DB, s: Settings, ownership: Ownership | None = None) -> tuple[
     published = logs.passes(s.logs_url, s.loop, window)
     records = logs.loop_runs(s.logs_url, s.loop, window)
     deferred: set[str] = set()
-    stored = [store_pass(db, r, ownership, deferred) for r in published]
+    stored = []
+    found, refused = Counter(signed=0, unsigned=0, refused=0), Counter[str]()
+    for r in published:
+        try:
+            signed_at = signed.check(r, s.pass_keys, s.refuse_unsigned, time.time())
+        except signed.Refused as e:
+            refused[str(e)] += 1
+            stored.append(False)
+            continue
+        found["signed" if signed_at else "unsigned"] += 1
+        stored.append(store_pass(db, r, ownership, deferred, signed_at))
+    found["refused"] = sum(refused.values())
+    db.put("pass_records", dict(found))
+    if refused:
+        log.warning("pass records refused: %s", dict(refused))
     count = sum(stored) + store_loop_runs(db, records)
     # Only watched names whose identity could be confirmed on retry are deferred.
     if not deferred:

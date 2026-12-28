@@ -9,7 +9,9 @@ what it shows and how to run it; this file holds what the code does not say.
   The scheduler, storage helpers, HTTP client and metrics come from `fieldkit`; change them
   there, not here.
 - The pass record's shape (in the readme) is a contract with the sweep's own repository. Add fields;
-  never rename or remove one without changing both sides.
+  never rename or remove one without changing both sides. What its signature covers is in
+  `prwatch/signed.py`; the example in `tests/test_signed.py` is the same on both sides, so a
+  change to either is a new `sig_version`, never an edit.
 - Deployed on a home cluster, which alerts on `prwatch_last_success_timestamp_seconds` from
   `GET /metrics`. The cluster runs the image of the latest `v*` tag: a merge to `main` deploys
   nothing until a tag is pushed and the pin is bumped.
