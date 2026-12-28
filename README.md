@@ -98,6 +98,57 @@ GitHub link of that same pull request or issue, or of a page under it such as `/
 keyed `rec-<issue>` or `rec-<issue>-<section>` names its issue in the key: it needs only `repo`,
 and a GitHub `url`, when it has one, has to lead to that issue.
 
+## Signed pass records
+
+A pass record can carry a signature, and the app verifies it. Without these settings a record is
+read as it always was.
+
+| Setting                   | What                                                                     |
+| ------------------------- | ------------------------------------------------------------------------ |
+| `PRWATCH_PASS_KEY`        | the key shared with the sweep; two with a comma between while it changes |
+| `PRWATCH_UNSIGNED_PASSES` | `accept` (the default) or `refuse` a record that carries no signature    |
+
+A signed record has three more fields, all text:
+
+- `sig_version`: `1`.
+- `sig_time`: when it was signed, in whole seconds since 1970 (ten digits).
+- `sig`: HMAC-SHA256 as 64 lowercase hexadecimal characters, over these bytes in UTF-8, with one
+  line feed between the parts and none at the end:
+
+```text
+prwatch/pass/1
+<id>
+<sig_time>
+<pass, exactly as the record's string holds it>
+```
+
+The key is used as it stands, as text: 32 or more letters, digits or `_ + / = -`. An `id` that is
+signed is 1 to 64 letters, digits or hyphens.
+
+With a key, a record is taken only when its signature fits, its version is known, and it was
+signed in the last 28 days and no more than 10 minutes ahead of the app's clock. Its pass is dated
+and ordered by `sig_time`, so a record that arrives again keeps its place and never becomes the
+newest. Of two records with one `id`, the one signed last stays. A record that is not taken is
+counted, the reason is logged, and the source shows as read in part. `refuse` without a key
+stops the app at start-up, as does a key of another shape.
+
+While there is a key, `/metrics` carries `prwatch_pass_records` with a `result` of `signed`,
+`unsigned` or `refused`: the records in the last read, which goes back two days.
+
+To switch it on:
+
+1. Make one key (`openssl rand -hex 32`) and give it to the program that signs. The app takes its
+   records as before. Check that a new record in the log store has the three fields.
+2. Set `PRWATCH_PASS_KEY` here. After the next sweep `result="signed"` is 1 or more and
+   `result="refused"` is 0. If records are refused, compare the two keys the same day: a later
+   read does not go back to them.
+3. When `result="unsigned"` is 0, after about two days, set `PRWATCH_UNSIGNED_PASSES=refuse`.
+   Check that the next pass shows under **Needs you** and **Newsletters**.
+
+To go back, undo the steps from the last to the first. To change the key, set
+`PRWATCH_PASS_KEY=<new key>,<old key>` here, then the new key where records are signed, and two
+days later take the old one out here.
+
 ## Pull requests for pushed branches
 
 The one thing the app changes on GitHub, and off unless all three settings are there. A job

@@ -467,6 +467,17 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         lambda: {
             "open_pull_requests": db.one("SELECT COUNT(*) n FROM prs WHERE state = 'open'")["n"],
             "needs_you": len(latest_report(db)[0].get("needs_you") or []),
+            # only while there is a key, so it never reads as "none signed" where none can be
+            **(
+                {
+                    "pass_records": metrics.Family(
+                        [({"result": k}, n) for k, n in db.get("pass_records", {}).items()],
+                        help="Pass records in the last read of the log store, by signature.",
+                    )
+                }
+                if s.pass_keys
+                else {}
+            ),
             # only while the opener is on, so an alert on its age never fires for one that is off
             **(
                 {"open_last_success_timestamp_seconds": opener.last_success(db)}

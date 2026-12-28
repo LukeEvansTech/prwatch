@@ -10,6 +10,8 @@ from ipaddress import ip_address
 from fieldkit import net
 from fieldkit.config import Common, env_str
 
+from . import signed
+
 # PRs by these authors, and PRs on a branch with one of these prefixes in the repository
 # itself, are the automated sweep's to work; every other PR is hand-written.
 BOTS = ("renovate[bot]", "dependabot[bot]", "github-actions[bot]")
@@ -24,6 +26,9 @@ class Settings:
     tokens: dict[str, str] = field(repr=False)  # owner -> read-only GitHub token
     logs_url: str = ""
     loop: str = "prwatch"
+    # The keys a pass record may be signed with (signed.py). More than one only while it changes.
+    pass_keys: tuple[str, ...] = field(default=(), repr=False)
+    refuse_unsigned: bool = False
     lessons_repo: str = ""
     lessons_path: str = ""
     recommend: str = ""  # a survey's issue label and branch prefix; empty: nothing to show
@@ -63,6 +68,29 @@ def _bind_address() -> str:
     return raw
 
 
+def _pass_keys() -> tuple[str, ...]:
+    """`PRWATCH_PASS_KEY`: one key, or several with a comma between them. One that is not a key
+    stops the app at start-up, and is not repeated in the message."""
+    raw = env_str("PRWATCH_PASS_KEY")
+    keys = tuple(k.strip() for k in raw.split(",")) if raw else ()
+    if not all(signed.KEY.fullmatch(k) for k in keys):
+        raise ValueError(
+            "PRWATCH_PASS_KEY needs 32 or more letters, digits or _ + / = - in each key"
+        )
+    return keys
+
+
+def _refuse_unsigned(keys: tuple[str, ...]) -> bool:
+    """`PRWATCH_UNSIGNED_PASSES`, by default `accept`. Another word, or `refuse` with no key to
+    check a signature with, stops the app at start-up."""
+    raw = env_str("PRWATCH_UNSIGNED_PASSES", "accept")
+    if raw not in ("accept", "refuse"):
+        raise ValueError(f"PRWATCH_UNSIGNED_PASSES is not accept or refuse: {raw}")
+    if raw == "refuse" and not keys:
+        raise ValueError("PRWATCH_UNSIGNED_PASSES=refuse needs PRWATCH_PASS_KEY")
+    return raw == "refuse"
+
+
 def load() -> Settings:
     owners = tuple(o.strip() for o in env_str("PRWATCH_OWNERS").split(",") if o.strip())
     lessons = env_str("PRWATCH_LESSONS_REPO")
@@ -74,6 +102,7 @@ def load() -> Settings:
             if re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", r)
         )
     )
+    pass_keys = _pass_keys()
     s = Settings(
         common=Common.load("PRWATCH"),
         schedule=env_str("PRWATCH_SCHEDULE", "*/15 * * * *"),
@@ -87,6 +116,8 @@ def load() -> Settings:
         },
         logs_url=env_str("PRWATCH_LOGS_URL").rstrip("/"),
         loop=env_str("PRWATCH_LOOP", "prwatch"),
+        pass_keys=pass_keys,
+        refuse_unsigned=_refuse_unsigned(pass_keys),
         lessons_repo=lessons,
         lessons_path=env_str("PRWATCH_LESSONS_PATH", "loops/prwatch/LESSONS.md"),
         recommend=env_str("PRWATCH_RECOMMEND"),
