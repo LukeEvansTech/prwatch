@@ -204,6 +204,21 @@ def test_a_pass_read_before_the_key_was_set_is_checked_when_it_is(read):
     assert tuple(db.one("SELECT time, signed_at FROM passes")) == ("2026-01-02T06:40:05Z",) * 2
 
 
+def test_a_record_is_read_whole_whatever_its_text_holds(monkeypatch):
+    rec = signed_record("run-1", "One\u2028two\u0085three")
+    rec["pass"] = json.dumps(json.loads(rec["pass"]), ensure_ascii=False)
+    rec["sig"] = signed.signature(TEST_KEY, "run-1", str(AT), rec["pass"])
+    lines = [json.dumps(rec, ensure_ascii=False).encode(), b'{"_time":"x","pass":"\xff"}', b""]
+    answer = SimpleNamespace(body=b"\n".join(lines))
+    monkeypatch.setattr(sweep.logs.net, "request", lambda *a, **k: answer)
+    got = sweep.logs.passes("https://logs.example.test", "prwatch", "2d")
+    assert got[0] == rec and len(got) == 2
+    assert signed.check(got[0], (TEST_KEY,), True, NOW)
+    answer.body += b"cannot read"  # an error after the records is still a failed read
+    with pytest.raises(ValueError):
+        sweep.logs.passes("https://logs.example.test", "prwatch", "2d")
+
+
 def test_settings_that_cannot_work_stop_the_app(monkeypatch):
     assert not config.load().pass_keys and not config.load().refuse_unsigned
     monkeypatch.setenv("PRWATCH_UNSIGNED_PASSES", "refuse")

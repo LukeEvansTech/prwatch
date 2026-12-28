@@ -14,7 +14,9 @@ def query(base: str, logsql: str) -> list[dict]:
         "GET", f"{base}/select/logsql/query", params={"query": logsql}, max_bytes=MAX_BYTES
     )
     out = []
-    for line in r.body.decode("utf-8").splitlines():
+    # Only a line feed ends a record. splitlines() also splits at U+2028 and others, which the
+    # store writes inside a text as they are. A byte that is not UTF-8 changes its own text only.
+    for line in r.body.decode("utf-8", "replace").split("\n"):
         if not line.strip():
             continue
         rec = json.loads(line)
