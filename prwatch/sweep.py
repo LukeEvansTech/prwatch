@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections import Counter
 from typing import Callable
@@ -276,10 +277,15 @@ def store_pass(
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return False
     # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
-    # Only a pass seen for the first time settles it, so a decision put back stays back.
+    # A replay can correct a derived time but must never recreate a withdrawn mark.
     with db.tx() as c:  # one pass is stored whole or not at all
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT 1 FROM passes WHERE id = ?", (pass_id,)).fetchone():
+        previous = c.execute(
+            "SELECT time, signed_at FROM passes WHERE id = ?", (pass_id,)
+        ).fetchone()
+        if previous and previous["signed_at"] > signed_at:
+            return True
+        if not previous:
             c.executemany(
                 "INSERT OR IGNORE INTO unresolved_names VALUES (?)",
                 [(n,) for n in removed if ownership and n not in ownership.missing],
@@ -293,13 +299,15 @@ def store_pass(
             # Log pages can arrive newest first. Compare only loop passes.
             # A later manual mark can belong to another version of the section.
             c.executemany(
-                "INSERT INTO settled (repo, pr, n, time, pending_time) VALUES (?, ?, ?, ?, ?4) "
+                "INSERT INTO settled (repo, pr, n, time, pending_time, pending_pass) "
+                "VALUES (?, ?, ?, ?, ?4, ?) "
                 "ON CONFLICT(repo, pr, n) DO UPDATE SET "
-                "pending_time = excluded.time "
+                "pending_time = excluded.time, pending_pass = excluded.pending_pass "
                 "WHERE julianday(excluded.time) > COALESCE(julianday(settled.pending_time), "
                 "julianday(settled.verified_loop_time), 0)",
-                [(a[3], a[4], int(m[1]), a[2]) for a, m in found if m],
+                [(a[3], a[4], int(m[1]), a[2], pass_id) for a, m in found if m],
             )
+        corrected = previous and signed_at and previous["time"] != at
         c.execute(
             "INSERT OR REPLACE INTO passes (id, time, report, generation, unwatched, signed_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -307,7 +315,93 @@ def store_pass(
         )
         c.execute("DELETE FROM actions WHERE pass_id = ?", (pass_id,))
         c.executemany("INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", actions)
+        if corrected:
+            _correct_completions(c, pass_id)
     return True
+
+
+def _correct_completions(c: sqlite3.Connection, pass_id: str) -> None:
+    """Correct only the rows derived from this pass. Manual marks have no source.
+
+    The verified revision belongs to a section. A later edit elsewhere in the
+    issue must not move the threshold for a decision already matched to it.
+    """
+    rows = c.execute(
+        "SELECT * FROM settled WHERE pending_pass = ?1 OR verified_pass = ?1 "
+        "OR watermark_pass = ?1",
+        (pass_id,),
+    ).fetchall()
+    for row in rows:
+        key = (row["repo"], row["pr"], row["n"])
+        # An independent completion between the original and corrected times
+        # may now win. The actions already have their resolved repository names.
+        actions = c.execute(
+            "SELECT pass_id, time, why FROM actions WHERE repo = ? AND pr = ? "
+            "AND action = 'done' ORDER BY julianday(time) DESC, pass_id",
+            key[:2],
+        )
+        matches = []
+        for action in actions:
+            match = re.match(r"rec-(\d{1,3})\b", action["why"])
+            if match and int(match[1]) == key[2]:
+                matches.append((action["pass_id"], action["time"]))
+        corrected = dict(matches).get(pass_id)
+        if row["watermark_pass"] == pass_id:
+            c.execute(
+                "UPDATE settled SET verified_loop_time = ? WHERE repo = ? AND pr = ? AND n = ?",
+                (corrected, *key),
+            )
+        if row["verified_pass"] == pass_id:
+            # Prefer the same evidence while it still supports the decision.
+            # Leave any later pass available for a replacement section.
+            winner = next(
+                (
+                    (source, stamp)
+                    for source, stamp in sorted(matches, key=lambda pair: pair[0] != pass_id)
+                    if c.execute(
+                        "SELECT julianday(?1) > julianday(?2) AND NOT EXISTS "
+                        "(SELECT 1 FROM put_backs WHERE repo = ?3 AND pr = ?4 AND n = ?5 "
+                        "AND decision_id = ?6 AND julianday(time) >= julianday(?1))",
+                        (stamp, row["verified_revision"], *key, row["decision_id"]),
+                    ).fetchone()[0]
+                ),
+                None,
+            )
+            if winner:
+                c.execute(
+                    "UPDATE settled SET time = ?2, verified_pass = ?1, "
+                    "watermark_pass = CASE WHEN julianday(?2) >= "
+                    "COALESCE(julianday(verified_loop_time), 0) THEN ?1 ELSE watermark_pass END, "
+                    "verified_loop_time = CASE WHEN julianday(?2) >= "
+                    "COALESCE(julianday(verified_loop_time), 0) THEN ?2 ELSE verified_loop_time END "
+                    "WHERE repo = ?3 AND pr = ?4 AND n = ?5",
+                    (*winner, *key),
+                )
+            else:
+                c.execute(
+                    "UPDATE settled SET decision_id = NULL, verified_pass = NULL, "
+                    "verified_revision = NULL WHERE repo = ? AND pr = ? AND n = ?",
+                    key,
+                )
+        c.execute(
+            "UPDATE settled SET pending_time = NULL, pending_pass = NULL "
+            "WHERE repo = ? AND pr = ? AND n = ? AND pending_pass = ?",
+            (*key, pass_id),
+        )
+        if matches:
+            c.execute(
+                "UPDATE settled SET pending_time = ?2, pending_pass = ?1, "
+                "time = CASE WHEN decision_id IS NULL THEN ?2 ELSE time END "
+                "WHERE repo = ?3 AND pr = ?4 AND n = ?5 AND "
+                "(julianday(?2) > COALESCE(julianday(verified_loop_time), 0) "
+                "OR (decision_id IS NULL AND pending_time IS NULL))",
+                (*matches[0], *key),
+            )
+        c.execute(
+            "DELETE FROM settled WHERE repo = ? AND pr = ? AND n = ? "
+            "AND decision_id IS NULL AND pending_time IS NULL",
+            key,
+        )
 
 
 def _int(value: object) -> int:

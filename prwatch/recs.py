@@ -294,7 +294,7 @@ def mark_done(
     c.execute(
         "INSERT INTO settled (repo, pr, n, time, decision_id) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(repo, pr, n) DO UPDATE SET time = excluded.time, "
-        "decision_id = excluded.decision_id",
+        "decision_id = excluded.decision_id, verified_pass = NULL, verified_revision = NULL",
         (repo, number, n, now, decision_id),
     )
 
@@ -332,7 +332,9 @@ def remember(c: sqlite3.Connection, items: list[dict]) -> None:
                 continue
             c.execute(
                 "UPDATE settled SET decision_id = ?1, time = COALESCE(pending_time, time), "
-                "verified_loop_time = COALESCE(pending_time, time), pending_time = NULL "
+                "verified_loop_time = COALESCE(pending_time, time), verified_pass = pending_pass, "
+                "verified_revision = ?5, watermark_pass = pending_pass, "
+                "pending_time = NULL, pending_pass = NULL "
                 "WHERE repo = ?2 AND pr = ?3 AND n = ?4 AND decision_id IS NOT ?1 "
                 "AND (pending_time IS NOT NULL OR decision_id IS NULL) "
                 "AND julianday(COALESCE(pending_time, time)) > julianday(?5) "

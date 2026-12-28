@@ -715,15 +715,24 @@ def _move(c: sqlite3.Connection, old: str, new: str) -> None:
     # Keep the newest identified mark and any newer unverified loop completion.
     # Neither may be left behind for the next owner of the name.
     c.execute(
-        "INSERT INTO settled (repo, pr, n, time, decision_id, pending_time, verified_loop_time) "
-        "SELECT ?, pr, n, time, decision_id, pending_time, verified_loop_time FROM settled "
+        "INSERT INTO settled (repo, pr, n, time, decision_id, pending_time, verified_loop_time, "
+        "pending_pass, verified_pass, verified_revision, watermark_pass) "
+        "SELECT ?, pr, n, time, decision_id, pending_time, verified_loop_time, pending_pass, "
+        "verified_pass, verified_revision, watermark_pass FROM settled "
         "WHERE repo = ? ON CONFLICT DO UPDATE SET "
-        "(time, decision_id) = (SELECT time, decision_id FROM settled WHERE "
+        "(time, decision_id, verified_pass, verified_revision) = "
+        "(SELECT time, decision_id, verified_pass, verified_revision FROM settled WHERE "
         "repo IN (?1, ?2) AND pr = excluded.pr AND n = excluded.n "
         "ORDER BY decision_id IS NOT NULL DESC, julianday(time) DESC LIMIT 1), "
+        "watermark_pass = CASE WHEN julianday(excluded.verified_loop_time) > "
+        "COALESCE(julianday(settled.verified_loop_time), 0) "
+        "THEN excluded.watermark_pass ELSE settled.watermark_pass END, "
         "verified_loop_time = CASE WHEN julianday(excluded.verified_loop_time) > "
         "COALESCE(julianday(settled.verified_loop_time), 0) "
         "THEN excluded.verified_loop_time ELSE settled.verified_loop_time END, "
+        "pending_pass = CASE WHEN julianday(excluded.pending_time) > "
+        "COALESCE(julianday(settled.pending_time), 0) "
+        "THEN excluded.pending_pass ELSE settled.pending_pass END, "
         "pending_time = CASE WHEN julianday(excluded.pending_time) > "
         "COALESCE(julianday(settled.pending_time), 0) "
         "THEN excluded.pending_time ELSE settled.pending_time END",
@@ -731,7 +740,7 @@ def _move(c: sqlite3.Connection, old: str, new: str) -> None:
     )
     c.execute("DELETE FROM settled WHERE repo = ?", (old,))
     c.execute(
-        "UPDATE settled SET pending_time = NULL WHERE repo = ? AND "
+        "UPDATE settled SET pending_time = NULL, pending_pass = NULL WHERE repo = ? AND "
         "julianday(pending_time) <= julianday(verified_loop_time)",
         (new,),
     )
