@@ -404,3 +404,43 @@ def test_whole_issue_report_keys_respect_repo_and_disabled_survey(survey, monkey
     monkeypatch.delenv("PRWATCH_RECOMMEND")
     disabled = TestClient(create_app(config.load(), db))
     assert disabled.get("/api/v1/needs").json()["needs_you"][0]["delegate"]
+
+
+@pytest.mark.parametrize("order", ["signed", "pending", "settled"])
+def test_pass_time_correction_does_not_close_a_newer_edit(survey, order):
+    s, db, item, _ = survey
+    item["updated"] = "2026-01-02T12:02:00Z"
+    event = loop_done("one", "2026-01-02T12:05:00Z")
+    if order != "signed":
+        assert sweep.store_pass(db, event)
+    if order == "settled":
+        sweep.read_recommendations(db, s)
+        assert web.recommendations(db)["count"] == 1
+    assert sweep.store_pass(db, event, signed_at="2026-01-02T12:00:00Z")
+    assert sweep.store_pass(db, event)
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 2
+
+
+@pytest.mark.parametrize("later", ["2026-01-02T12:03:00Z", "2026-01-02T12:06:00Z"])
+def test_correcting_one_pass_keeps_an_independent_completion(survey, later):
+    s, db, item, _ = survey
+    item["updated"] = "2026-01-02T12:02:00Z"
+    event = loop_done("one", "2026-01-02T12:05:00Z")
+    sweep.store_pass(db, event)
+    sweep.store_pass(db, loop_done("two", later))
+    sweep.store_pass(db, event, signed_at="2026-01-02T12:00:00Z")
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["done"][0]["closed"] == later
+
+
+def test_correcting_a_pass_does_not_undo_put_back(survey):
+    s, db, item, _ = survey
+    event = loop_done("one", "2026-01-02T12:05:00Z")
+    sweep.store_pass(db, event)
+    sweep.read_recommendations(db, s)
+    decision = web.recommendations(db)["waiting"][0]["decisions"][1]
+    create_app(s, db).state.settle(item["repo"], 5, 2, decision["decision_id"], undo=True)
+    sweep.store_pass(db, event, signed_at="2026-01-02T12:00:00Z")
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["count"] == 2
