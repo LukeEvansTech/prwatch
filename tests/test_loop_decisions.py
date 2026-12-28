@@ -444,3 +444,38 @@ def test_correcting_a_pass_does_not_undo_put_back(survey):
     sweep.store_pass(db, event, signed_at="2026-01-02T12:00:00Z")
     sweep.read_recommendations(db, s)
     assert web.recommendations(db)["count"] == 2
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_correction_keeps_a_valid_decision_after_an_unrelated_edit(survey, independent):
+    s, db, item, _ = survey
+    item["updated"] = "2026-01-02T12:02:00Z"
+    event = loop_done("one", "2026-01-02T12:05:00Z")
+    sweep.store_pass(db, event)
+    if independent:
+        sweep.store_pass(db, loop_done("two", "2026-01-02T12:03:00Z"))
+    sweep.read_recommendations(db, s)
+    item["updated"] = "2026-01-02T13:00:00Z"
+    item["body"] = BODY.replace("Quiet the logs", "Unrelated change")
+    sweep.read_recommendations(db, s)
+    stamp = "2026-01-02T12:00:00Z" if independent else "2026-01-02T12:04:00Z"
+    sweep.store_pass(db, event, signed_at=stamp)
+    sweep.read_recommendations(db, s)
+    expected = "2026-01-02T12:03:00Z" if independent else stamp
+    assert web.recommendations(db)["done"][0]["closed"] == expected
+
+
+def test_corrected_loop_time_does_not_block_a_pass_after_a_manual_mark(survey):
+    s, db, item, _ = survey
+    event = loop_done("one", "2026-01-02T12:05:00Z")
+    sweep.store_pass(db, event)
+    sweep.read_recommendations(db, s)
+    with db.tx() as c:
+        row = c.execute("SELECT decision_id FROM settled").fetchone()
+        sweep.recs.mark_done(c, item["repo"], 5, 2, "2026-01-02T12:07:00Z", row[0])
+    sweep.store_pass(db, event, signed_at="2026-01-02T12:00:00Z")
+    assert web.recommendations(db)["done"][0]["closed"] == "2026-01-02T12:07:00Z"
+    item.update(body=BODY.replace("Swap the history app", "New"), updated="2026-01-02T12:02:00Z")
+    sweep.store_pass(db, loop_done("next", "2026-01-02T12:04:00Z"))
+    sweep.read_recommendations(db, s)
+    assert web.recommendations(db)["done"][0]["closed"] == "2026-01-02T12:04:00Z"

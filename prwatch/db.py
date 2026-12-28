@@ -140,6 +140,8 @@ def migrate(c: sqlite3.Connection) -> None:
     # Associate each derived timestamp with the pass that supplied it.
     add_column(c, "settled", "pending_pass", "TEXT")
     add_column(c, "settled", "verified_pass", "TEXT")
+    add_column(c, "settled", "verified_revision", "TEXT")
+    add_column(c, "settled", "watermark_pass", "TEXT")
     # What a press was shown: a pull request's head commit or a survey section's decision_id,
     # and the fingerprint of the report's entry. Empty: nothing was, or a press before this.
     add_column(c, "delegations", "revision", "TEXT NOT NULL DEFAULT ''")
