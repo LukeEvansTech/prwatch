@@ -205,7 +205,7 @@ def test_a_pass_read_before_the_key_was_set_is_checked_when_it_is(read):
 
 
 def test_settings_that_cannot_work_stop_the_app(monkeypatch):
-    assert config.load().pass_keys == () and not config.load().refuse_unsigned
+    assert not config.load().pass_keys and not config.load().refuse_unsigned
     monkeypatch.setenv("PRWATCH_UNSIGNED_PASSES", "refuse")
     with pytest.raises(ValueError, match="needs PRWATCH_PASS_KEY"):
         config.load()
