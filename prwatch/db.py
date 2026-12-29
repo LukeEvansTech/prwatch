@@ -124,7 +124,9 @@ CREATE TABLE IF NOT EXISTS loop_runs (
 
 
 def migrate(c: sqlite3.Connection) -> None:
-    """Columns added after the first release go here, one ``add_column`` each."""
+    """Columns added after the first release go here, one ``add_column`` each.
+
+    It runs in one write transaction: nothing here may begin or end one."""
     # GitHub's id for the repository, which a rename does not change. NULL until read again.
     add_column(c, "prs", "repo_id", "INTEGER")
     upgrade = add_column(c, "passes", "generation", "INTEGER NOT NULL DEFAULT 0")
@@ -152,7 +154,7 @@ def migrate(c: sqlite3.Connection) -> None:
 
 
 def open_db(path: Path) -> DB:
-    db = DB(path, SCHEMA, migrate)
+    db = DB(path, SCHEMA, migrate, atomic_migrate=True)
     with runs.only(db):  # marks a sweep a restart cut off, unless one is alive right now
         pass
     return db
