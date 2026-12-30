@@ -9,7 +9,8 @@
 </form>
 <div class="stack" id="results">
 {% if blocks %}
-<section class="panel">
+{# timeline-what: the shared class that only lets a long path or name break #}
+<section class="panel timeline-what">
   {% for kind, text in blocks %}
   {% if kind == "h1" %}{% elif kind == "h2" %}{{ fkp.panel_head(text) }}
   {% elif kind == "li" %}<p>• {{ text }}</p>
