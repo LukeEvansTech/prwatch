@@ -2,9 +2,12 @@
 searched in the browser carry the box and the rows it reads."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 import test_phone
+from fieldkit import design
 from prwatch.config import BOTS, PREFIXES
 from prwatch.lessons import lesson_content, lessons_matching
 from prwatch.lines import whose
@@ -112,6 +115,19 @@ def test_lessons_keep_what_matches_under_its_heading(made):
     page = client.get("/lessons", params={"q": "digest"}).text
     assert "Pin the digest" in page and "Containers" in page and "Terraform" not in page
     assert client.get("/api/v1/lessons", params={"q": "planner"}).json()["packages"]
+
+
+def test_a_long_path_in_a_lesson_breaks_inside_its_panel(made):
+    client, db = made
+    path = "tests/unit/test_widget.py::test_" + "sprocket_" * 6
+    db.put("lessons", {"text": f"## One\n- Run `{path}`", "read": "2026-01-02 12:00:00"})
+    panel = client.get("/lessons").text.split('id="results"')[1].split('<section class="')[1]
+    classes = panel.split('"')[0].split()
+    assert path in panel.split("</section>")[0]
+    # The panel clips what runs past it, so one of its classes has to let a long word break.
+    sheet = (Path(design.__file__).parent / "app.css").read_text(encoding="utf-8")
+    rules = re.findall(r"^\.([\w-]+) \{([^}]*)\}", sheet, re.M)
+    assert any("overflow-wrap: anywhere" in body for name, body in rules if name in classes)
 
 
 def test_lessons_are_cut_by_block_under_the_headings_they_sit_below():
