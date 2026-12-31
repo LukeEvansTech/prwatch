@@ -29,6 +29,18 @@ def _get(path: str, token: str, **params: Any) -> Any:
     return json.loads(r.body)
 
 
+def rate_limited(response: net.Response) -> bool:
+    """Whether a 403 reports a temporary limit on reads."""
+    headers = response.headers
+    body = response.body.lower()
+    return (
+        headers.get("x-ratelimit-remaining") == "0"
+        or "retry-after" in headers
+        or b"rate limit" in body
+        or b"abuse detection" in body
+    )
+
+
 class _PageDrift(ValueError):
     """The pages did not account for the advertised number of distinct checks."""
 
@@ -173,11 +185,10 @@ def checks(repo: str, sha: str, token: str) -> tuple[str, str]:
     try:
         runs = _check_pages(f"repos/{repo}/commits/{sha}/check-runs", "check_runs", token)
     except net.StatusError as e:
-        if e.status != 403:
+        if e.status != 403 or (e.response is not None and rate_limited(e.response)):
             raise
-        # shortcut: a personal token cannot read check runs in a private repository (only a
-        # GitHub App can), so read the workflow runs instead; checks other apps post are then
-        # not counted. Goes away when the app reads through a GitHub App.
+        # Fall back when check runs are forbidden. Workflow runs omit checks posted by
+        # other apps, so a temporary limit must leave this read incomplete.
         runs = _check_pages(f"repos/{repo}/actions/runs", "workflow_runs", token, head_sha=sha)
     status = _check_pages(f"repos/{repo}/commits/{sha}/status", "statuses", token)
     failing = [r["name"] for r in runs if r["conclusion"] in BAD]

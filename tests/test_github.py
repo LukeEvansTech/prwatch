@@ -9,11 +9,13 @@ from fieldkit import net
 from prwatch import github, recs
 
 
-def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypatch):
+@pytest.mark.parametrize("response", [None, net.Response(403, {}, b"Forbidden", 9, 1, 0)])
+def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypatch, response):
     def get(path, token, **params):
         if path.endswith("/check-runs"):
             e = net.StatusError("GET api.github.com: HTTP 403")
             e.status = 403
+            e.response = response
             raise e
         if path.endswith("/actions/runs"):
             run = {"id": 1, "name": "ci", "status": "completed", "conclusion": "failure"}
@@ -22,6 +24,37 @@ def test_checks_fall_back_to_workflow_runs_when_check_runs_are_refused(monkeypat
 
     monkeypatch.setattr(github, "_get", get)
     assert github.checks("acme/shop", "abc", "x") == ("red", "ci")
+
+
+@pytest.mark.parametrize(
+    "headers,body",
+    [
+        ({"x-ratelimit-remaining": "0"}, b""),
+        ({"retry-after": "60"}, b""),
+        ({}, b"Secondary RATE LIMIT"),
+        ({}, b"abuse detection"),
+    ],
+)
+def test_rate_limited_checks_cannot_turn_green_from_workflows(monkeypatch, headers, body):
+    error = net.StatusError("GET api.github.com: HTTP 403")
+    error.status = 403
+    error.response = net.Response(403, headers, body, len(body), 1, 0)
+    asked = []
+
+    def get(path, token, **params):
+        asked.append(path)
+        if path.endswith("/check-runs"):
+            raise error
+        if path.endswith("/actions/runs"):
+            run = {"id": 1, "name": "ci", "status": "completed", "conclusion": "success"}
+            return {"total_count": 1, "workflow_runs": [run]}
+        return {"total_count": 0, "statuses": []}
+
+    monkeypatch.setattr(github, "_get", get)
+    with pytest.raises(net.StatusError) as failed:
+        github.checks("acme/shop", "abc", "x")
+    assert failed.value is error
+    assert asked == ["repos/acme/shop/commits/abc/check-runs"]
 
 
 def test_a_stale_check_is_not_a_pass(monkeypatch):

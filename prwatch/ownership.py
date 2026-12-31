@@ -23,17 +23,7 @@ def _inaccessible(exc: net.StatusError) -> bool:
     """An exhausted quota is temporary, even when the HTTP status is Forbidden."""
     if exc.status != 403:
         return exc.status in (404, 410, 451)
-    response = exc.response
-    if not response:
-        return False
-    headers = response.headers
-    body = response.body.lower()
-    return not (
-        headers.get("x-ratelimit-remaining") == "0"
-        or "retry-after" in headers
-        or b"rate limit" in body
-        or b"abuse detection" in body
-    )
+    return exc.response is not None and not github.rate_limited(exc.response)
 
 
 class Ownership:
