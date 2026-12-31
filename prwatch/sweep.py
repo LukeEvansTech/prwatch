@@ -14,7 +14,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from typing import Callable
+from typing import Any, Callable
 
 from fieldkit import notify, runs
 from fieldkit.db import DB
@@ -180,6 +180,16 @@ def _store(db: DB, p: dict, stamp: str) -> None:
     )
 
 
+def _savable(value: Any) -> Any:
+    """A record with half of a UTF-16 pair in its text written as "?". JSON can carry one as an
+    escape; SQLite cannot store it and no page can send it."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode()
+    if isinstance(value, dict):
+        return {_savable(k): _savable(v) for k, v in value.items()}
+    return [_savable(v) for v in value] if isinstance(value, list) else value
+
+
 def store_pass(
     db: DB,
     rec: dict,
@@ -191,13 +201,13 @@ def store_pass(
     by ``signed_at``, the time in a signature that was checked, else by the log store's time."""
     try:
         at = signed_at or rec["_time"]
-        body = json.loads(rec["pass"])
+        body = _savable(json.loads(rec["pass"]))
         if not all(
             is_number(a["pr"]) and not str(a["repo"]).lower().startswith(UNAVAILABLE)
             for a in body["actions"]
         ):
             return False
-        pass_id = str(rec.get("id") or rec["rec"])
+        pass_id = str(_savable(rec.get("id") or rec["rec"]))
         saved = db.one("SELECT generation, unwatched, signed_at FROM passes WHERE id = ?", pass_id)
         # A pass sent twice is two records with one id, read in any order: the one signed last
         # stays, and a signed one is not replaced by one that was not checked.
@@ -274,7 +284,7 @@ def store_pass(
             for n, a in enumerate(body["actions"])
         ]
         report = json.dumps(report)
-    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+    except (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError):
         return False
     # The loop found a survey's decision already in place: action "done", reason "rec-<n> ...".
     # A replay can correct a derived time but must never recreate a withdrawn mark.
@@ -405,16 +415,18 @@ def _correct_completions(c: sqlite3.Connection, pass_id: str) -> None:
 
 
 def _int(value: object) -> int:
+    """The number, or 0 for what is not one or is longer than the database holds."""
     try:
-        return int(str(value))
+        n = int(str(value))
     except ValueError:
         return 0
+    return n if -(2**63) <= n < 2**63 else 0
 
 
 def store_loop_runs(db: DB, records: list[dict]) -> int:
     """Start and finish records, merged into one row per run."""
     merged: dict[str, dict] = {}
-    for r in records:
+    for r in map(_savable, records):
         run, event = r.get("run"), r.get("event")
         if not run or event not in ("start", "finish"):
             continue
