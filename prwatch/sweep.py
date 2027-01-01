@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from typing import Any, Callable
 
-from fieldkit import notify, runs
+from fieldkit import health, notify, runs
 from fieldkit.db import DB
 
 from . import github, logs, opener, recs, signed
@@ -26,6 +26,8 @@ from .recs import is_number, remember
 from .repos import DELEGATION_DAYS, MIXED, UNAVAILABLE, named_repos, pass_names, resolve
 
 log = logging.getLogger(__name__)
+# Whether each thing a sweep reads still works: the alert, the Runs pages, the phone, the metrics.
+SOURCES = health.Watch(items=("record", "records"))
 # A sweep counts when it finished and read at least one account's pull requests. An account
 # with no open pull request is a good read with a count of 0, so the count is not the test.
 DELIVERED = (
@@ -590,13 +592,14 @@ def _run(db: DB, s: Settings, trigger: str) -> int:
             except Exception as e:  # pylint: disable=broad-exception-caught
                 # A failed read is not an empty one: record it and leave its data alone.
                 log.warning("%s not read: %s", name, _why(e))
+                health.fault(db, run_id, name, e)
                 runs.source(db, run_id, name, error=_why(e), seconds=time.monotonic() - began)
                 continue
             runs.source(db, run_id, name, count, None, time.monotonic() - began, partial)
             read = True
         # Given common, finish tells of a failed run. One that the next run puts right is silent.
         tell = read or _failed_before(db, run_id)
-        runs.finish(db, run_id, common=s.common if tell else None)
+        runs.finish(db, run_id, common=s.common if tell else None, sources=SOURCES)
     except Exception as e:
         notify.crashed(db, s.common, e)
         if run_id:
