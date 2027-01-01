@@ -25,7 +25,7 @@ W, G, S = "example/widgets", "example/gadgets", "example/sprockets"
 PULLS = [
     (W, 1, "2026-02-24T08:00:00Z", "merged", "2026-02-24T10:00:00Z"),  # 2 hours, in the part week
     (W, 2, "2026-03-02T09:00:00Z", "merged", "2026-03-02T09:10:00Z"),  # 10 minutes
-    (W, 3, "2026-03-03T09:00:00Z", "merged", "2026-03-03T09:40:00Z"),  # 40 minutes
+    (W, 3, "2026-03-03T09:00:00Z", "merged", "2026-03-03T09:15:00Z"),  # 15 minutes exactly
     (G, 4, "2026-03-04T09:00:00Z", "merged", "2026-03-04T12:00:00Z"),  # 3 hours
     (G, 5, "2026-03-03T00:00:00Z", "merged", "2026-03-10T00:00:00Z"),  # 7 days to the second
     (G, 6, "2026-03-09T08:00:00Z", "merged", "2026-03-11T08:00:00Z"),  # 2 days
@@ -40,7 +40,7 @@ ACTIONS = [
     (W, 1, "merged", "2026-02-24T10:00:01.123456789Z"),
     ("Example/Widgets", 2, "reran", "2026-03-02T09:05:00Z"),  # GitHub names ignore case
     (W, 2, "merged", "2026-03-02T09:10:00Z"),
-    (W, 3, "handed-over", "2026-03-03T09:30:00Z"),  # and a person merged it
+    (W, 3, "handed-over", "2026-03-03T09:10:00Z"),  # and a person merged it
     (G, 5, "left", "2026-03-04T06:00:00Z"),
     (G, 5, "left", "2026-03-05T06:00:00Z"),  # left twice is one pull request left
     (G, 6, "handed-over", "2026-03-10T06:00:00Z"),
@@ -70,7 +70,21 @@ def seeded(blank):
         )
     for idx, (repo, number, action, time) in enumerate(ACTIONS):
         act(db, idx, time, repo, number, action, "An invented reason")
+    # an answer to a survey's issue is in the same log, and is no pull request
+    act(db, len(ACTIONS), "2026-03-13T07:00:00Z", W, 50, "done", "rec-2 done: on main")
     return blank
+
+
+def read(db, started, count=0, error=None):
+    """A read of GitHub in the run ledger: an account with nothing open is a read too."""
+    run_id = db.run(
+        "INSERT INTO runs (started, finished, status, listings) VALUES (?, ?, ?, ?)",
+        *(started, started, "failed" if error else "success", count),
+    )
+    db.run(
+        "INSERT INTO run_sources (run_id, name, count, error) VALUES (?, 'github:example', ?, ?)",
+        *(run_id, None if error else count, error),
+    )
 
 
 def built(env, now=NOW):
@@ -131,6 +145,35 @@ def test_a_week_with_no_merge_since_the_first_read_is_a_week_at_nought(blank):
     _, db = blank
     pr(db, W, 1, "Change 1", "someone", "2026-02-24T08:00:00Z", first_seen=BEGAN)
     assert points(section(blank, "Merged each week")) == [("2026-03-02", 0.0), ("2026-03-09", 0.0)]
+
+
+def test_an_account_read_with_nothing_open_still_starts_the_count(blank):
+    _, db = blank
+    read(db, BEGAN)
+    read(db, "2026-03-18 11:45:00")
+    assert points(section(blank, "Merged each week")) == [("2026-03-02", 0.0), ("2026-03-09", 0.0)]
+    assert [n for _, n in points(section(blank, "Open backlog over time"))] == [0.0, 0.0, 0.0]
+
+
+def test_a_merge_dated_before_the_first_read_does_not_move_the_start(blank):
+    _, db = blank
+    # the search still listed it on Monday's first read, and GitHub says it merged on Sunday
+    pr(db, W, 1, "Change 1", "someone", "2026-03-01T08:00:00Z", first_seen="2026-03-02 09:00:00")
+    db.run("UPDATE prs SET state = 'merged', closed_at = '2026-03-01T20:00:00Z'")
+    # the week of the first read stays a part week: its stamp is never counted as a merge
+    assert points(section(blank, "Merged each week")) == [("2026-03-09", 0.0)]
+
+
+def test_the_weeks_stop_at_the_last_read_of_github(seeded):
+    _, db = seeded
+    read(db, BEGAN, count=3)
+    read(db, "2026-03-10 09:00:00", count=3)
+    read(db, "2026-03-17 09:00:00", error="TimeoutError")  # a week of failed reads is not quiet
+    merged, backlog = section(seeded, "Merged each week"), section(seeded, "Open backlog over time")
+    assert points(merged) == [("2026-03-02", 3.0)]
+    assert points(backlog) == [("2026-03-01", 1.0), ("2026-03-08", 2.0)]
+    said = " GitHub was last read on 10 Mar 2026: later weeks are not drawn."
+    assert merged["note"].endswith(said) and backlog["note"].endswith(said)
 
 
 def test_what_the_loop_did_counts_pull_requests_and_not_actions(seeded):
@@ -210,17 +253,21 @@ def test_a_week_ends_at_midnight_in_the_apps_zone(blank, monkeypatch):
     monkeypatch.setenv("PRWATCH_TZ", "Europe/London")
     db = blank[1]
     env = (config.load(), db)
-    # Sunday 23:30 in UTC is Monday 00:30 in a London summer: still open as the week ended
-    for number, closed in ((1, "2026-06-07T23:30:00Z"), (2, "2026-06-07T22:30:00Z")):
+    # Sunday 23:30 in UTC is Monday 00:30 in a London summer: still open as the week ended,
+    # and so is one closed on the stroke of midnight
+    closes = ("2026-06-07T23:30:00Z", "2026-06-07T22:30:00Z", "2026-06-07T23:00:00Z")
+    for number, closed in enumerate(closes, 1):
         pr(db, W, number, "Change", "someone", "2026-06-01T12:00:00Z")
         db.run(
             "UPDATE prs SET state = 'merged', closed_at = ?, first_seen = ? WHERE number = ?",
             *(closed, "2026-06-01 12:00:00", number),
         )
     now = dt.datetime(2026, 6, 10, 12, tzinfo=dt.timezone.utc)
+    # one opened on that stroke belongs to the week it starts
+    pr(db, W, 4, "Change", "someone", "2026-06-07T23:00:00Z", first_seen="2026-06-01 12:00:00")
     one = section(env, "Open backlog over time", now)
-    assert points(one) == [("2026-06-07", 1.0)]
-    assert one["panels"][0]["sentence"] == "1 open at the end of last week."
+    assert points(one) == [("2026-06-07", 2.0)]
+    assert one["panels"][0]["sentence"] == "2 open at the end of last week."
 
 
 def test_an_empty_database_says_so_in_every_section(blank):

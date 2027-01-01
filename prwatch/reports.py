@@ -2,8 +2,9 @@
 
 The app's record starts at its first read of GitHub. A pull request is stored once a read
 finds it open, so one that closed before the first read, or opened and ended between two
-reads, is in no figure here. What the loop did is read from its own log of actions, never
-from who GitHub says merged: the loop and a person can merge under one account."""
+reads, is in no figure counted from pull requests. What the loop did is read from its own log
+of actions, which can name one of those, and never from who GitHub says merged: the loop and
+a person can merge under one account."""
 
 from __future__ import annotations
 
@@ -19,13 +20,14 @@ from fieldkit import reports as fk
 from fieldkit.db import DB
 
 from .repos import UNAVAILABLE
+from .sweep import DELIVERED
 from .views import ACTION_TONES, action_word, parse_time
 
 TOP = 10  # the rows of the busiest repositories
 WEEKS = 26  # how far back the backlog is drawn
-# Time to merge in hours, cut to fit the real spread: the middle is about an hour, a quarter
-# merge inside 15 minutes and one in twenty takes over a day.
-EDGES = (0.25, 1, 6, 24, 72, 168)
+# Time to merge in whole seconds, cut to fit the real spread: the middle is about an hour, a
+# quarter merge inside 15 minutes and one in twenty takes over a day.
+EDGES = (900, 3600, 6 * 3600, 86400, 3 * 86400, 7 * 86400)
 SPANS = (
     "Under 15 minutes",
     "15 minutes to 1 hour",
@@ -38,6 +40,7 @@ SPANS = (
 UNSEEN = "One that opened and merged between two reads was never seen"
 # One pull request, whatever the case of its repository's name: joined text has no collation.
 PULL = "lower(repo) || '#' || pr"
+ZULU = "%Y-%m-%dT%H:%M:%SZ"  # a time as GitHub writes it, so two compare as text
 
 
 def share(n: int, whole: int) -> str:
@@ -81,14 +84,22 @@ def against(con: sqlite3.Connection, since: str) -> dict[str, Any]:
 
 
 def merged_weekly(
-    con: sqlite3.Connection, began: str | None, since: str, tz: str, now: dt.datetime
+    con: sqlite3.Connection,
+    began: dt.datetime | None,
+    since: str,
+    tz: str,
+    now: dt.datetime,
+    stale: str,
 ) -> dict[str, Any]:
     """Pull requests merged in each whole week. The first read says when counting began:
     ``weekly`` leaves that week out as a part week, so its stamp is never a point."""
     # only the weeks that can be drawn are read, so the page does not slow as the record grows
-    back = (now - dt.timedelta(weeks=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    back = now - dt.timedelta(weeks=14)
+    # The search can list a pull request merged just before the first read. Counted, it would
+    # be the earliest stamp, and the first read's own stamp a merge in a whole week.
     merged = con.execute(
-        "SELECT closed_at FROM prs WHERE state = 'merged' AND closed_at >= ?", (back,)
+        "SELECT closed_at FROM prs WHERE state = 'merged' AND closed_at >= ?",
+        (max(back, began or back).strftime(ZULU),),
     )
     return fk.weekly(
         "Merged each week",
@@ -98,7 +109,7 @@ def merged_weekly(
         now=now,
         note=(
             f"Whole weeks, Monday to Sunday, whoever merged. Counting began on {since}, so that"
-            " part week is left out."
+            f" part week is left out.{stale}"
             if began
             else ""
         ),
@@ -108,12 +119,14 @@ def merged_weekly(
 
 def did(con: sqlite3.Connection, tz: str) -> dict[str, Any]:
     """How many pull requests the loop did each thing to: a pull request, not each action."""
+    # a reason that opens "rec-" answers a section of a survey's issue, which is no pull request
     rows = con.execute(
         f"SELECT action, COUNT(DISTINCT {PULL}) n FROM actions"  # nosec B608
-        " GROUP BY action ORDER BY n DESC, action"
+        " WHERE why NOT LIKE 'rec-%' GROUP BY action ORDER BY n DESC, action"
     ).fetchall()
     every = con.execute(
         f"SELECT COUNT(DISTINCT {PULL}) n, MIN(time) t FROM actions"  # nosec B608
+        " WHERE why NOT LIKE 'rec-%'"
     ).fetchone()
     return fk.bars(
         "What the loop did",
@@ -130,21 +143,23 @@ def did(con: sqlite3.Connection, tz: str) -> dict[str, Any]:
 
 def took(con: sqlite3.Connection, since: str) -> dict[str, Any]:
     """How long the merged pull requests were open, in bands of hours and then days."""
+    # whole seconds: a difference of two Julian days puts 15 minutes just under 15 minutes
     found = con.execute(
-        "SELECT (julianday(closed_at) - julianday(created)) * 24 h FROM prs WHERE state = 'merged'"
+        "SELECT CAST(strftime('%s', closed_at) AS INTEGER)"
+        " - CAST(strftime('%s', created) AS INTEGER) s FROM prs WHERE state = 'merged'"
     )
     # a date that cannot be read gives no length, and one that ends before it starts is wrong
-    hours = [r["h"] for r in found if r["h"] is not None and r["h"] >= 0]
+    lengths = [r["s"] for r in found if r["s"] is not None and r["s"] >= 0]
     note = ""
-    if hours:
+    if lengths:
         note = (
-            f"Opened to merged, for the {len(hours):,} merged since {since}. Half took under"
-            f" {pages.duration(statistics.median(hours) * 3600)}. {UNSEEN}, so the quickest"
-            " are undercounted."
+            f"Opened to merged, for the {len(lengths):,} merged since {since}. Half took under"
+            f" {pages.duration(statistics.median(lengths))}. {UNSEEN}, so the quickest are"
+            " undercounted."
         )
     return fk.bars(
         "Time to merge",
-        [(span, n) for span, (_, n) in zip(SPANS, fk.bands(hours, EDGES))],
+        [(span, n) for span, (_, n) in zip(SPANS, fk.bands(lengths, EDGES))],
         note=note,
         empty="No pull request has been merged since this app first read GitHub.",
     )
@@ -178,34 +193,42 @@ def busiest(con: sqlite3.Connection, since: str) -> dict[str, Any]:
 
 
 def backlog(
-    con: sqlite3.Connection, began: str | None, since: str, tz: str, now: dt.datetime
+    con: sqlite3.Connection,
+    began: dt.datetime | None,
+    since: str,
+    tz: str,
+    now: dt.datetime,
+    stale: str,
 ) -> dict[str, Any]:
     """Pull requests open at the end of each week, from when each was opened and closed. It
     starts at the first read: one closed before then was never stored, so an earlier count
     would be too low."""
-    zone, start = ZoneInfo(tz), pages.moment(began)
-    today = now.astimezone(zone).date()
-    monday = today - dt.timedelta(days=today.weekday())
+    zone = ZoneInfo(tz)
+    monday = week_of(now, zone)
     ends = []  # each week's Sunday, and the instant it ends as GitHub writes a time
     for back in range(WEEKS - 1, -1, -1):
         week = monday - dt.timedelta(weeks=back)
         at = dt.datetime.combine(week, dt.time(), zone)
-        if start and at >= start:
-            stamp = at.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            ends.append((week - dt.timedelta(days=1), stamp))
+        if began and at >= began:
+            ends.append(
+                (week - dt.timedelta(days=1), at.astimezone(dt.timezone.utc).strftime(ZULU))
+            )
     stamps = [stamp for _, stamp in ends]
     open_at = [0] * len(ends)
     if ends:
-        # One read of what was open in the span, each row placed by search. An unavailable
-        # pull request with no time closed has no known end, and is left out.
+        # One read of what was open in the span, each row placed by search: open on Sunday
+        # night is opened before the week ends and not closed before it. An unavailable pull
+        # request with no time closed has no known end, and is left out.
+        # shortcut: one stretch from opened to closed, so a pull request reopened later counts
+        # as open all along; keep each stretch if reopening ever becomes common.
         lasted = con.execute(
-            "SELECT created, closed_at, state FROM prs WHERE state = 'open' OR closed_at > ?",
+            "SELECT created, closed_at, state FROM prs WHERE state = 'open' OR closed_at >= ?",
             (stamps[0],),
         )
         for row in lasted:
             still = row["state"] == "open"
-            upto = len(ends) if still else bisect.bisect_left(stamps, row["closed_at"])
-            for i in range(bisect.bisect_left(stamps, row["created"]), upto):
+            upto = len(ends) if still else bisect.bisect_right(stamps, row["closed_at"])
+            for i in range(bisect.bisect_right(stamps, row["created"]), upto):
                 open_at[i] += 1
     drawn = [(sunday, n) for (sunday, _), n in zip(ends, open_at)]
     empty = "No week has ended since this app first read GitHub."
@@ -224,7 +247,7 @@ def backlog(
         note=(
             "Open at the end of each week, Sunday night, from when each was opened and closed."
             f" It starts at {since}: a pull request closed before this app first read GitHub"
-            " was never stored, so an earlier count would be too low."
+            f" was never stored, so an earlier count would be too low.{stale}"
             if began
             else ""
         ),
@@ -243,21 +266,50 @@ def day(stamp: str | None, tz: str) -> str:
     return dmy(at.astimezone(ZoneInfo(tz))) if at else "an unknown day"
 
 
+def week_of(at: dt.datetime, zone: ZoneInfo) -> dt.date:
+    """The Monday of a moment's week in the app's zone."""
+    date = at.astimezone(zone).date()
+    return date - dt.timedelta(days=date.weekday())
+
+
+def read_span(con: sqlite3.Connection) -> tuple[dt.datetime | None, dt.datetime | None]:
+    """When GitHub was first and last read. The first is where every figure starts, and an
+    account with nothing open is a read all the same; the last is where the weeks stop."""
+    good = f"SELECT started, finished FROM runs WHERE {DELIVERED} ORDER BY id"  # nosec B608
+    first, last = con.execute(good + " LIMIT 1").fetchone(), None
+    if first:
+        last = con.execute(good + " DESC LIMIT 1").fetchone()
+    # a database older than its run ledger still knows when it first stored a pull request
+    stored = con.execute("SELECT MIN(first_seen) t FROM prs").fetchone()["t"]
+    began = min(filter(None, (first and first["started"], stored)), default=None)
+    return pages.moment(began), pages.moment(last and (last["finished"] or last["started"]))
+
+
 def build(
     con: sqlite3.Connection, *, tz: str = "UTC", now: dt.datetime | None = None
 ) -> list[dict[str, Any]]:
     """Every section, the most telling first, each read on the one connection ``mount`` gives.
     ``now`` is for a test that must not hang on the clock."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    began = con.execute("SELECT MIN(first_seen) t FROM prs").fetchone()["t"]
-    since = day(began, tz)
+    zone = ZoneInfo(tz)
+    began, read = read_span(con)
+    since = dmy(began.astimezone(zone)) if began else ""
+    # A week after the last read is not a quiet week: nothing is known of it. The two charts
+    # over time stop at that read, and say so once a whole week is missing.
+    upto, stale = now, ""
+    if read and read < now:
+        upto = read
+        if week_of(read, zone) < week_of(now, zone):
+            stale = (
+                f" GitHub was last read on {dmy(read.astimezone(zone))}: later weeks are not drawn."
+            )
     return [
         against(con, since),
-        merged_weekly(con, began, since, tz, now),
+        merged_weekly(con, began, since, tz, upto, stale),
         did(con, tz),
         took(con, since),
         busiest(con, since),
-        backlog(con, began, since, tz, now),
+        backlog(con, began, since, tz, upto, stale),
     ]
 
 
