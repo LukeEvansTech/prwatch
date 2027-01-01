@@ -203,6 +203,20 @@ def test_the_weeks_stop_at_the_last_read_of_github(seeded):
     assert points(backlog) == [("2026-03-01", 1.0), ("2026-03-08", 2.0)]
     said = " GitHub was last read on 10 Mar 2026: later weeks are not drawn."
     assert merged["note"].endswith(said) and backlog["note"].endswith(said)
+    # with no week to draw the note is not shown, so the empty words carry it
+    db.run("DELETE FROM runs WHERE started > ?", BEGAN)
+    assert all(
+        section(seeded, t)["empty"].endswith("24 Feb 2026: later weeks are not drawn.")
+        for t in ("Merged each week", "Open backlog over time")
+    )
+
+
+def test_past_its_span_the_backlog_says_how_far_back_it_goes(blank):
+    read(blank[1], "2025-01-01 09:00:00")
+    read(blank[1], "2026-03-18 11:45:00")
+    one = section(blank, "Open backlog over time")
+    assert len(points(one)) == 26 and points(one)[0][0] == "2025-09-21"
+    assert "It shows the last 26 weeks." in one["note"] and "It starts at" not in one["note"]
 
 
 def test_what_the_loop_did_counts_pull_requests_and_not_actions(seeded):

@@ -122,7 +122,8 @@ def merged_weekly(
             if began
             else ""
         ),
-        empty="No whole week of reading GitHub yet.",
+        # an empty section's note is not drawn, so its own words say the reads have stopped
+        empty="No whole week of reading GitHub yet." + stale,
     )
 
 
@@ -250,7 +251,7 @@ def backlog(
             for i in range(bisect.bisect_right(stamps, row["created"]), upto):
                 open_at[i] += 1
     drawn = [(sunday, n) for (sunday, _), n in zip(ends, open_at)]
-    empty = "No week has ended since this app first read GitHub."
+    empty = "No week has ended since this app first read GitHub." + stale
     said = ""
     if drawn:
         # by its date: after a week of failed reads the last week drawn is not last week
@@ -261,14 +262,18 @@ def backlog(
     one = fk.panel("", drawn, sentence=said, empty=empty, join=True)
     for point, (sunday, n) in zip(one["points"], drawn):
         point["label"] = f"Week ending {dmy(sunday)} · {n:,} open"
+    span = (
+        f"It shows the last {WEEKS} weeks."
+        if len(ends) == WEEKS
+        else f"It starts at {since}: a pull request closed before this app first read GitHub was"
+        " never stored, so an earlier count would be too low."
+    )
     return fk.trend(
         "Open backlog over time",
         [],
         note=(
             "Open at the end of each week, Sunday night, from when each was opened and closed."
-            f" It starts at {since}: a pull request closed before this app first read GitHub"
-            " was never stored, so an earlier count would be too low. One reopened counts as"
-            f" open all along.{stale}"
+            f" {span} One reopened counts as open all along.{stale}"
             if began
             else ""
         ),
