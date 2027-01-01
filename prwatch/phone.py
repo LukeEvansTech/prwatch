@@ -138,6 +138,7 @@ def mount(app: FastAPI, db: DB, s: Settings) -> None:
         delivered=sweep.DELIVERED,
         items=ITEMS,
         common=s.common,  # a crash the phone app reports is told
+        sources=sweep.SOURCES,
     )
 
     @app.get("/api/v1/needs")

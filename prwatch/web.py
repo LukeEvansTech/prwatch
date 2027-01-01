@@ -310,6 +310,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         template="runs.html",
         context=runs_context,
         status=lambda _request: [last_pass()],
+        sources=sweep.SOURCES,
     )
     pages.run_now(app, start=lambda trigger: sweep.start(db, s, trigger))
 
@@ -488,6 +489,7 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         db=db,
         schedule=s.schedule,
         tz=s.common.timezone,
+        sources=sweep.SOURCES,
     )
 
     phone.mount(app, db, s)
