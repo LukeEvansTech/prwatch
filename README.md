@@ -39,8 +39,9 @@ Review and press again after an entry ID changes. If a press returns 409, reload
   requests that ended without it.
 - **Reports**: figures since the app's first read of GitHub. How the merged pull requests split
   between the sweep and a person, merges per week, what the sweep did, time to merge, the
-  busiest repositories and the open backlog at each week's end. A pull request that opened and
-  ended between two reads was never seen: it is counted only in what the sweep did, when the
+  busiest repositories and the open backlog at each week's end. What the sweep did is counted
+  from its own records, which can go back up to 28 days before that first read. A pull request
+  that opened and ended between two reads was never seen: it is counted only there, when the
   sweep acted on it. The phone app reads the same sections from `/api/v1/reports`.
 - **Runs**: every pass of the sweep with its outcome, and this app's own reads.
 - **Newsletters**: each day's report as a page.

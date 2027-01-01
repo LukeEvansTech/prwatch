@@ -70,8 +70,11 @@ def seeded(blank):
         )
     for idx, (repo, number, action, time) in enumerate(ACTIONS):
         act(db, idx, time, repo, number, action, "An invented reason")
-    # an answer to a survey's issue is in the same log, and is no pull request
-    act(db, len(ACTIONS), "2026-03-13T07:00:00Z", W, 50, "done", "rec-2 done: on main")
+    # an answer to a survey's issue, by section or whole, is in the same log and is no pull
+    # request; a reason that only starts with the same letters is not one
+    for idx, why in enumerate(("rec-2 done: on main", "rec: deferred", "rec"), len(ACTIONS)):
+        act(db, idx, "2026-02-20T07:00:00Z", W, 50, "done", why)
+    act(db, idx + 1, "2026-03-13T07:00:00Z", S, 8, "left", "recreated under another name")
     return blank
 
 
@@ -162,6 +165,8 @@ def test_a_merge_dated_before_the_first_read_does_not_move_the_start(blank):
     db.run("UPDATE prs SET state = 'merged', closed_at = '2026-03-01T20:00:00Z'")
     # the week of the first read stays a part week: its stamp is never counted as a merge
     assert points(section(blank, "Merged each week")) == [("2026-03-09", 0.0)]
+    # and it is in no figure that says "since" the first read
+    assert [drawn(one) for one in built(blank)[:5] if one["kind"] != "trend"] == [[]] * 4
 
 
 def test_the_weeks_stop_at_the_last_read_of_github(seeded):
@@ -181,14 +186,14 @@ def test_what_the_loop_did_counts_pull_requests_and_not_actions(seeded):
     assert bars(one) == [
         ("Merged", 4),  # the one the app never stored is still the loop's work
         ("Handed to you", 2),
+        ("Left", 2),
         ("Closed", 1),
-        ("Left", 1),
         ("Checks rerun", 1),
     ]
-    assert [r.get("tone") for r in one["rows"]] == ["ok", "bad", "warn", None, "warn"]
+    assert [r.get("tone") for r in one["rows"]] == ["ok", "bad", None, "warn", "warn"]
     assert one["note"] == (
         "Pull requests, not actions, since 24 Feb 2026: one left on three passes counts once."
-        " 7 in all, and one can be in more than one bar."
+        " 8 in all, and one can be in more than one bar."
     )
 
 
@@ -204,7 +209,7 @@ def test_time_to_merge_is_in_bands_of_hours_then_days(seeded):
         ("7 days or more", 1),  # a length on an edge is in the band that starts there
     ]
     assert one["note"].startswith(
-        "Opened to merged, for the 7 merged since 24 Feb 2026. Half took under 3 h."
+        "Opened to merged, for the 7 merged since 24 Feb 2026: the median is 3 h."
     )
 
 
@@ -265,9 +270,16 @@ def test_a_week_ends_at_midnight_in_the_apps_zone(blank, monkeypatch):
     now = dt.datetime(2026, 6, 10, 12, tzinfo=dt.timezone.utc)
     # one opened on that stroke belongs to the week it starts
     pr(db, W, 4, "Change", "someone", "2026-06-07T23:00:00Z", first_seen="2026-06-01 12:00:00")
+    # one whose repository became unavailable is known open until it was last seen
+    pr(db, W, 5, "Change", "someone", "2026-06-01T12:00:00Z", first_seen="2026-06-01 12:00:00")
+    db.run(
+        "UPDATE prs SET state = 'unavailable', last_seen = '2026-06-09 08:00:00' WHERE number = 5"
+    )
     one = section(env, "Open backlog over time", now)
-    assert points(one) == [("2026-06-07", 2.0)]
-    assert one["panels"][0]["sentence"] == "2 open at the end of last week."
+    assert points(one) == [("2026-06-07", 3.0)]
+    assert one["panels"][0]["sentence"] == "3 open at the end of last week."
+    db.run("UPDATE prs SET last_seen = '2026-06-05 08:00:00' WHERE number = 5")
+    assert points(section(env, "Open backlog over time", now)) == [("2026-06-07", 2.0)]
 
 
 def test_an_empty_database_says_so_in_every_section(blank):

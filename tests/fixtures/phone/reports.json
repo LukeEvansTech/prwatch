@@ -82,7 +82,7 @@
     {
       "kind": "bars",
       "title": "What the loop did",
-      "note": "Pull requests, not actions, since 24 Feb 2026: one left on three passes counts once. 7 in all, and one can be in more than one bar.",
+      "note": "Pull requests, not actions, since 24 Feb 2026: one left on three passes counts once. 8 in all, and one can be in more than one bar.",
       "empty": "The loop has recorded no action yet.",
       "rows": [
         {
@@ -100,17 +100,17 @@
           "tone": "bad"
         },
         {
+          "label": "Left",
+          "value": 2,
+          "text": "2",
+          "share": 0.5
+        },
+        {
           "label": "Closed",
           "value": 1,
           "text": "1",
           "share": 0.25,
           "tone": "warn"
-        },
-        {
-          "label": "Left",
-          "value": 1,
-          "text": "1",
-          "share": 0.25
         },
         {
           "label": "Checks rerun",
@@ -124,7 +124,7 @@
     {
       "kind": "bars",
       "title": "Time to merge",
-      "note": "Opened to merged, for the 7 merged since 24 Feb 2026. Half took under 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
+      "note": "Opened to merged, for the 7 merged since 24 Feb 2026: the median is 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
       "empty": "No pull request has been merged since this app first read GitHub.",
       "rows": [
         {
@@ -200,7 +200,7 @@
     {
       "kind": "trend",
       "title": "Open backlog over time",
-      "note": "Open at the end of each week, Sunday night, from when each was opened and closed. It starts at 24 Feb 2026: a pull request closed before this app first read GitHub was never stored, so an earlier count would be too low.",
+      "note": "Open at the end of each week, Sunday night, from when each was opened and closed. It starts at 24 Feb 2026: a pull request closed before this app first read GitHub was never stored, so an earlier count would be too low. One reopened counts as open all along.",
       "empty": "No week has ended since this app first read GitHub.",
       "panels": [
         {
