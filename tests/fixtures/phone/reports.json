@@ -4,7 +4,7 @@
     {
       "kind": "stats",
       "title": "The loop against you",
-      "note": "Of the pull requests merged since 24 Feb 2026, when this app first read GitHub. Another way is a person or a bot's own auto-merge: the loop recorded no merge and no hand-over. One that opened and merged between two reads was never seen.",
+      "note": "Of the pull requests merged since 24 Feb 2026, when this app first read GitHub. Another way is a person or a bot's own auto-merge: the loop recorded no merge and no hand-over. One that opened and merged between two reads may never have been seen.",
       "empty": "No pull request has been merged since this app first read GitHub.",
       "items": [
         {
@@ -124,8 +124,8 @@
     {
       "kind": "bars",
       "title": "Time to merge",
-      "note": "Opened to merged, for the 7 merged since 24 Feb 2026: the median is 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
-      "empty": "No pull request has been merged since this app first read GitHub.",
+      "note": "Opened to merged, for the 7 merged since 24 Feb 2026: the median is 3 h. One that opened and merged between two reads may never have been seen, so the quickest are undercounted.",
+      "empty": "No merged pull request has a time to merge yet.",
       "rows": [
         {
           "label": "Under 15 minutes",
@@ -205,7 +205,7 @@
       "panels": [
         {
           "title": "",
-          "sentence": "3 open at the end of last week, against 2 the week before.",
+          "sentence": "3 open at the end of 15 Mar 2026, against 2 a week before.",
           "tone": "plain",
           "emptyText": "No week has ended since this app first read GitHub.",
           "points": [

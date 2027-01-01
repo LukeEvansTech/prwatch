@@ -129,6 +129,21 @@ def test_the_tiles_split_the_merged_by_what_the_loop_recorded(seeded):
     assert one["note"].startswith("Of the pull requests merged since 24 Feb 2026,")
 
 
+def test_with_no_record_of_the_loop_its_share_is_not_said(blank):
+    _, db = blank
+    pr(db, W, 1, "Change", "someone", "2026-03-02T09:00:00Z", first_seen=BEGAN)
+    db.run("UPDATE prs SET state = 'merged', closed_at = '2026-03-02T10:00:00Z'")
+    one = section(blank, "The loop against you")
+    assert one["items"] == [{"label": "Merged", "value": "1", "note": "since 24 Feb 2026"}]
+    assert "No record of the loop has been read, so its share is not known." in one["note"]
+    # the one time to merge cannot be read either way: the section says that, not "no merge"
+    db.run("UPDATE prs SET created = 'not a time'")
+    assert (
+        section(blank, "Time to merge")["empty"]
+        == "No merged pull request has a time to merge yet."
+    )
+
+
 def test_a_share_too_small_to_round_is_not_nothing():
     assert reports.share(0, 500) == "0% of merged"
     assert reports.share(2, 500) == "under 1% of merged"
@@ -148,6 +163,15 @@ def test_a_week_with_no_merge_since_the_first_read_is_a_week_at_nought(blank):
     _, db = blank
     pr(db, W, 1, "Change 1", "someone", "2026-02-24T08:00:00Z", first_seen=BEGAN)
     assert points(section(blank, "Merged each week")) == [("2026-03-02", 0.0), ("2026-03-09", 0.0)]
+
+
+def test_a_first_read_on_the_stroke_of_monday_saw_no_sunday_night(blank):
+    read(blank[1], "2026-03-02 00:00:00")
+    read(blank[1], "2026-03-18 11:45:00")
+    assert [at for at, _ in points(section(blank, "Open backlog over time"))] == [
+        "2026-03-08",
+        "2026-03-15",
+    ]
 
 
 def test_an_account_read_with_nothing_open_still_starts_the_count(blank):
@@ -248,7 +272,7 @@ def test_the_backlog_is_what_was_open_at_each_weeks_end(seeded):
     # from the first read: the week that ended before it is not drawn
     assert points(one) == [("2026-03-01", 1.0), ("2026-03-08", 2.0), ("2026-03-15", 3.0)]
     (panel,) = one["panels"]
-    assert panel["sentence"] == "3 open at the end of last week, against 2 the week before."
+    assert panel["sentence"] == "3 open at the end of 15 Mar 2026, against 2 a week before."
     assert panel["points"][-1]["label"] == "Week ending 15 Mar 2026 · 3 open"
     assert panel["line"]["points"] == [{"at": at, "value": n} for at, n in points(one)]
     assert "It starts at 24 Feb 2026:" in one["note"]
@@ -277,7 +301,7 @@ def test_a_week_ends_at_midnight_in_the_apps_zone(blank, monkeypatch):
     )
     one = section(env, "Open backlog over time", now)
     assert points(one) == [("2026-06-07", 3.0)]
-    assert one["panels"][0]["sentence"] == "3 open at the end of last week."
+    assert one["panels"][0]["sentence"] == "3 open at the end of 7 Jun 2026."
     db.run("UPDATE prs SET last_seen = '2026-06-05 08:00:00' WHERE number = 5")
     assert points(section(env, "Open backlog over time", now)) == [("2026-06-07", 2.0)]
 

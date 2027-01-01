@@ -1,10 +1,11 @@
 """The Reports page's figures, as the sections ``fieldkit.reports`` draws and the phone reads.
 
 The app's record starts at its first read of GitHub. A pull request is stored once a read
-finds it open, so one that closed before the first read, or opened and ended between two
-reads, is in no figure counted from pull requests. What the loop did is read from its own log
-of actions, which can name one of those, and never from who GitHub says merged: the loop and
-a person can merge under one account."""
+finds it open, so one that closed before the first read is in no figure counted from pull
+requests, and one that opened and ended between two reads is there only if the search still
+listed it. What the loop did is read from its own log of actions, which can name one of
+those, and never from who GitHub says merged: the loop and a person can merge under one
+account."""
 
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ SPANS = (
     "3 to 7 days",
     "7 days or more",
 )
-UNSEEN = "One that opened and merged between two reads was never seen"
+UNSEEN = "One that opened and merged between two reads may never have been seen"
 # One pull request, whatever the case of its repository's name: joined text has no collation.
 PULL = "lower(repo) || '#' || pr"
 ZULU = "%Y-%m-%dT%H:%M:%SZ"  # a time as GitHub writes it, so two compare as text
@@ -65,19 +66,25 @@ def against(con: sqlite3.Connection, since: str, floor: str) -> dict[str, Any]:
     ).fetchone()
     merged, by_loop, handed = row["merged"], row["by_loop"], row["handed"]
     other = merged - by_loop - handed
-    tiles = [
-        ("Merged", merged, f"since {since}"),
-        ("Merged by the loop", by_loop, share(by_loop, merged)),
-        ("Handed to you", handed, share(handed, merged)),
-        ("Merged another way", other, share(other, merged)),
-    ]
+    tiles = [("Merged", merged, f"since {since}")]
+    said = " No record of the loop has been read, so its share is not known."
+    # with no action on record at all, every merge would read as somebody else's
+    if con.execute("SELECT EXISTS (SELECT 1 FROM actions) n").fetchone()["n"]:
+        tiles += [
+            ("Merged by the loop", by_loop, share(by_loop, merged)),
+            ("Handed to you", handed, share(handed, merged)),
+            ("Merged another way", other, share(other, merged)),
+        ]
+        said = (
+            " Another way is a person or a bot's own auto-merge: the loop recorded no merge and"
+            " no hand-over."
+        )
     return fk.stats(
         "The loop against you",
         tiles if merged else [],
         note=(
-            f"Of the pull requests merged since {since}, when this app first read GitHub."
-            " Another way is a person or a bot's own auto-merge: the loop recorded no merge and"
-            f" no hand-over. {UNSEEN}."
+            f"Of the pull requests merged since {since}, when this app first read GitHub.{said}"
+            f" {UNSEEN}."
             if merged
             else ""
         ),
@@ -167,7 +174,7 @@ def took(con: sqlite3.Connection, since: str, floor: str) -> dict[str, Any]:
         "Time to merge",
         [(span, n) for span, (_, n) in zip(SPANS, fk.bands(lengths, EDGES))],
         note=note,
-        empty="No pull request has been merged since this app first read GitHub.",
+        empty="No merged pull request has a time to merge yet.",
     )
 
 
@@ -218,7 +225,7 @@ def backlog(
     for back in range(WEEKS - 1, -1, -1):
         week = monday - dt.timedelta(weeks=back)
         at = dt.datetime.combine(week, dt.time(), zone)
-        if began and at >= began:
+        if began and at > began:  # a first read on the stroke of Monday saw no Sunday night
             ends.append(
                 (week - dt.timedelta(days=1), at.astimezone(dt.timezone.utc).strftime(ZULU))
             )
@@ -246,8 +253,9 @@ def backlog(
     empty = "No week has ended since this app first read GitHub."
     said = ""
     if drawn:
-        said = f"{open_at[-1]:,} open at the end of last week"
-        said += f", against {open_at[-2]:,} the week before." if len(drawn) > 1 else "."
+        # by its date: after a week of failed reads the last week drawn is not last week
+        said = f"{open_at[-1]:,} open at the end of {dmy(drawn[-1][0])}"
+        said += f", against {open_at[-2]:,} a week before." if len(drawn) > 1 else "."
     # trend words a median over days and leaves its points apart: a level read once a week
     # is one line, said week against week
     one = fk.panel("", drawn, sentence=said, empty=empty, join=True)
