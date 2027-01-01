@@ -298,7 +298,11 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         tpl,
         db,
         s.common.timezone,
-        context=lambda _request: {"nav": "reports", "version": s.common.version, "counts": counts()},
+        context=lambda _request: {
+            "nav": "reports",
+            "version": s.common.version,
+            "counts": counts(),
+        },
     )
 
     def runs_context(_request: Request) -> dict:

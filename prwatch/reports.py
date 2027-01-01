@@ -69,10 +69,13 @@ def against(con: sqlite3.Connection, since: str) -> dict[str, Any]:
     return fk.stats(
         "The loop against you",
         tiles if merged else [],
-        note=f"Covers the pull requests merged since {since}, when this app first read GitHub."
-        " Merged by the loop: the loop recorded the merge itself. Handed to you: the loop handed"
-        " it over and did not merge it. Merged another way: the loop recorded neither, so a"
-        f" person or a bot's own auto-merge did it. {UNSEEN}, and is not counted.",
+        note=(
+            f"Of the pull requests merged since {since}, when this app first read GitHub."
+            " Another way is a person or a bot's own auto-merge: the loop recorded no merge and"
+            f" no hand-over. {UNSEEN}."
+            if merged
+            else ""
+        ),
         empty="No pull request has been merged since this app first read GitHub.",
     )
 
@@ -93,8 +96,12 @@ def merged_weekly(
         noun="pull request",
         tz=tz,
         now=now,
-        note="Pull requests merged in each whole week, Monday to Sunday, whoever merged them."
-        f" The week of {since}, when this app first read GitHub, is a part week and is left out.",
+        note=(
+            f"Whole weeks, Monday to Sunday, whoever merged. Counting began on {since}, so that"
+            " part week is left out."
+            if began
+            else ""
+        ),
         empty="No whole week of reading GitHub yet.",
     )
 
@@ -111,10 +118,12 @@ def did(con: sqlite3.Connection, tz: str) -> dict[str, Any]:
     return fk.bars(
         "What the loop did",
         [(action_word(r["action"]), r["n"], "", ACTION_TONES.get(r["action"], "")) for r in rows],
-        note=f"Each bar counts pull requests, not actions, since {day(every['t'], tz)}: one the"
-        " loop left on three passes is one under Left."
-        f" {pages.count(every['n'], 'pull request', sep=True)} in all, and one can be under"
-        " more than one bar.",
+        note=(
+            f"Pull requests, not actions, since {day(every['t'], tz)}: one left on three passes"
+            f" counts once. {every['n']:,} in all, and one can be in more than one bar."
+            if rows
+            else ""
+        ),
         empty="The loop has recorded no action yet.",
     )
 
@@ -129,10 +138,9 @@ def took(con: sqlite3.Connection, since: str) -> dict[str, Any]:
     note = ""
     if hours:
         note = (
-            "From opened to merged, for the"
-            f" {pages.count(len(hours), 'pull request', sep=True)} merged since {since}."
-            f" Half were merged within {pages.duration(statistics.median(hours) * 3600)}."
-            f" {UNSEEN}, so the quickest are undercounted."
+            f"Opened to merged, for the {len(hours):,} merged since {since}. Half took under"
+            f" {pages.duration(statistics.median(hours) * 3600)}. {UNSEEN}, so the quickest"
+            " are undercounted."
         )
     return fk.bars(
         "Time to merge",
@@ -153,11 +161,11 @@ def busiest(con: sqlite3.Connection, since: str) -> dict[str, Any]:
     every = con.execute(
         "SELECT COUNT(*) n, COUNT(DISTINCT repo) repos FROM prs WHERE repo NOT LIKE ?", known
     ).fetchone()
-    kinds = f"seen since {since}: open, merged and closed alike."
-    note = f"Every repository with a pull request {kinds}"
+    kinds = f"since {since}, open, merged and closed alike."
+    note = f"Every repository with a pull request {kinds}" if rows else ""
     if every["repos"] > TOP:
         note = (
-            f"The {TOP} repositories with the most pull requests {kinds} They hold"
+            f"The {TOP} with the most pull requests {kinds} They hold"
             f" {sum(r['n'] for r in rows):,} of the {every['n']:,} in {every['repos']:,}"
             " repositories."
         )
@@ -213,9 +221,13 @@ def backlog(
     return fk.trend(
         "Open backlog over time",
         [],
-        note="Pull requests open at the end of each week, Sunday night, worked out from when"
-        f" each was opened and closed. It starts at {since}, when this app first read GitHub:"
-        " one closed before then was never stored, so an earlier count would be too low.",
+        note=(
+            "Open at the end of each week, Sunday night, from when each was opened and closed."
+            f" It starts at {since}: a pull request closed before this app first read GitHub"
+            " was never stored, so an earlier count would be too low."
+            if began
+            else ""
+        ),
         empty=empty,
     ) | {"panels": [one]}
 
@@ -228,9 +240,7 @@ def day(stamp: str | None, tz: str) -> str:
     """``2 Dec 2026`` in the app's zone, for a note. The log store writes nine digits of a
     second, which ``parse_time`` reads."""
     at = parse_time(stamp or "")
-    if not at:
-        return "an unknown day"
-    return dmy(at.astimezone(ZoneInfo(tz)))
+    return dmy(at.astimezone(ZoneInfo(tz))) if at else "an unknown day"
 
 
 def build(

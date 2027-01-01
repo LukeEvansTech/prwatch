@@ -109,7 +109,7 @@ def test_the_tiles_split_the_merged_by_what_the_loop_recorded(seeded):
         # no action at all, or only left alone: a person or a bot's own auto-merge
         {"label": "Merged another way", "value": "3", "note": "43% of merged"},
     ]
-    assert one["note"].startswith("Covers the pull requests merged since 24 Feb 2026,")
+    assert one["note"].startswith("Of the pull requests merged since 24 Feb 2026,")
 
 
 def test_a_share_too_small_to_round_is_not_nothing():
@@ -124,7 +124,7 @@ def test_merged_each_week_counts_whole_weeks_after_the_first_read(seeded):
     assert one["panels"][0]["sentence"] == (
         "2 pull requests in the last whole week, against 3 in the week before."
     )
-    assert "The week of 24 Feb 2026," in one["note"]
+    assert "Counting began on 24 Feb 2026," in one["note"]
 
 
 def test_a_week_with_no_merge_since_the_first_read_is_a_week_at_nought(blank):
@@ -144,9 +144,8 @@ def test_what_the_loop_did_counts_pull_requests_and_not_actions(seeded):
     ]
     assert [r.get("tone") for r in one["rows"]] == ["ok", "bad", "warn", None, "warn"]
     assert one["note"] == (
-        "Each bar counts pull requests, not actions, since 24 Feb 2026: one the loop left on"
-        " three passes is one under Left. 7 pull requests in all, and one can be under more"
-        " than one bar."
+        "Pull requests, not actions, since 24 Feb 2026: one left on three passes counts once."
+        " 7 in all, and one can be in more than one bar."
     )
 
 
@@ -162,8 +161,7 @@ def test_time_to_merge_is_in_bands_of_hours_then_days(seeded):
         ("7 days or more", 1),  # a length on an edge is in the band that starts there
     ]
     assert one["note"].startswith(
-        "From opened to merged, for the 7 pull requests merged since 24 Feb 2026."
-        " Half were merged within 3 h."
+        "Opened to merged, for the 7 merged since 24 Feb 2026. Half took under 3 h."
     )
 
 
@@ -182,8 +180,7 @@ def test_the_busiest_repositories_count_every_pull_request(seeded):
     one = section(seeded, "Busiest repositories")
     assert bars(one) == [(W, 5), (G, 3), (S, 3)]
     assert one["note"] == (
-        "Every repository with a pull request seen since 24 Feb 2026: open, merged and closed"
-        " alike."
+        "Every repository with a pull request since 24 Feb 2026, open, merged and closed alike."
     )
 
 
@@ -206,7 +203,7 @@ def test_the_backlog_is_what_was_open_at_each_weeks_end(seeded):
     assert panel["sentence"] == "3 open at the end of last week, against 2 the week before."
     assert panel["points"][-1]["label"] == "Week ending 15 Mar 2026 · 3 open"
     assert panel["line"]["points"] == [{"at": at, "value": n} for at, n in points(one)]
-    assert "It starts at 24 Feb 2026," in one["note"]
+    assert "It starts at 24 Feb 2026:" in one["note"]
 
 
 def test_a_week_ends_at_midnight_in_the_apps_zone(blank, monkeypatch):
@@ -230,6 +227,7 @@ def test_an_empty_database_says_so_in_every_section(blank):
     s, db = blank
     sections = built(blank)
     assert [drawn(one) for one in sections] == [[]] * 6
+    assert not any("note" in one for one in sections)  # nothing to cover, on the phone either
     page = TestClient(create_app(s, db)).get("/reports")
     assert page.status_code == 200
     for one in sections:

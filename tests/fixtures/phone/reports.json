@@ -4,7 +4,7 @@
     {
       "kind": "stats",
       "title": "The loop against you",
-      "note": "Covers the pull requests merged since 24 Feb 2026, when this app first read GitHub. Merged by the loop: the loop recorded the merge itself. Handed to you: the loop handed it over and did not merge it. Merged another way: the loop recorded neither, so a person or a bot's own auto-merge did it. One that opened and merged between two reads was never seen, and is not counted.",
+      "note": "Of the pull requests merged since 24 Feb 2026, when this app first read GitHub. Another way is a person or a bot's own auto-merge: the loop recorded no merge and no hand-over. One that opened and merged between two reads was never seen.",
       "empty": "No pull request has been merged since this app first read GitHub.",
       "items": [
         {
@@ -32,7 +32,7 @@
     {
       "kind": "trend",
       "title": "Merged each week",
-      "note": "Pull requests merged in each whole week, Monday to Sunday, whoever merged them. The week of 24 Feb 2026, when this app first read GitHub, is a part week and is left out.",
+      "note": "Whole weeks, Monday to Sunday, whoever merged. Counting began on 24 Feb 2026, so that part week is left out.",
       "empty": "No whole week of reading GitHub yet.",
       "panels": [
         {
@@ -82,7 +82,7 @@
     {
       "kind": "bars",
       "title": "What the loop did",
-      "note": "Each bar counts pull requests, not actions, since 24 Feb 2026: one the loop left on three passes is one under Left. 7 pull requests in all, and one can be under more than one bar.",
+      "note": "Pull requests, not actions, since 24 Feb 2026: one left on three passes counts once. 7 in all, and one can be in more than one bar.",
       "empty": "The loop has recorded no action yet.",
       "rows": [
         {
@@ -124,7 +124,7 @@
     {
       "kind": "bars",
       "title": "Time to merge",
-      "note": "From opened to merged, for the 7 pull requests merged since 24 Feb 2026. Half were merged within 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
+      "note": "Opened to merged, for the 7 merged since 24 Feb 2026. Half took under 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
       "empty": "No pull request has been merged since this app first read GitHub.",
       "rows": [
         {
@@ -174,7 +174,7 @@
     {
       "kind": "bars",
       "title": "Busiest repositories",
-      "note": "Every repository with a pull request seen since 24 Feb 2026: open, merged and closed alike.",
+      "note": "Every repository with a pull request since 24 Feb 2026, open, merged and closed alike.",
       "empty": "No pull request has been seen yet.",
       "rows": [
         {
@@ -200,7 +200,7 @@
     {
       "kind": "trend",
       "title": "Open backlog over time",
-      "note": "Pull requests open at the end of each week, Sunday night, worked out from when each was opened and closed. It starts at 24 Feb 2026, when this app first read GitHub: one closed before then was never stored, so an earlier count would be too low.",
+      "note": "Open at the end of each week, Sunday night, from when each was opened and closed. It starts at 24 Feb 2026: a pull request closed before this app first read GitHub was never stored, so an earlier count would be too low.",
       "empty": "No week has ended since this app first read GitHub.",
       "panels": [
         {
