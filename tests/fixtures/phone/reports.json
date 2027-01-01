@@ -1,0 +1,264 @@
+{
+  "generated": "2026-03-18T12:00:00Z",
+  "sections": [
+    {
+      "kind": "stats",
+      "title": "The loop against you",
+      "note": "Covers the pull requests merged since 24 Feb 2026, when this app first read GitHub. Merged by the loop: the loop recorded the merge itself. Handed to you: the loop handed it over and did not merge it. Merged another way: the loop recorded neither, so a person or a bot's own auto-merge did it. One that opened and merged between two reads was never seen, and is not counted.",
+      "empty": "No pull request has been merged since this app first read GitHub.",
+      "items": [
+        {
+          "label": "Merged",
+          "value": "7",
+          "note": "since 24 Feb 2026"
+        },
+        {
+          "label": "Merged by the loop",
+          "value": "3",
+          "note": "43% of merged"
+        },
+        {
+          "label": "Handed to you",
+          "value": "1",
+          "note": "14% of merged"
+        },
+        {
+          "label": "Merged another way",
+          "value": "3",
+          "note": "43% of merged"
+        }
+      ]
+    },
+    {
+      "kind": "trend",
+      "title": "Merged each week",
+      "note": "Pull requests merged in each whole week, Monday to Sunday, whoever merged them. The week of 24 Feb 2026, when this app first read GitHub, is a part week and is left out.",
+      "empty": "No whole week of reading GitHub yet.",
+      "panels": [
+        {
+          "title": "",
+          "sentence": "2 pull requests in the last whole week, against 3 in the week before.",
+          "tone": "plain",
+          "emptyText": "No whole week of reading GitHub yet.",
+          "points": [
+            {
+              "at": "2026-03-02",
+              "value": 3.0,
+              "label": "Week of 2 Mar 2026 \u00b7 3 pull requests"
+            },
+            {
+              "at": "2026-03-09",
+              "value": 2.0,
+              "label": "Week of 9 Mar 2026 \u00b7 2 pull requests"
+            }
+          ],
+          "ticks": [
+            {
+              "value": 2.0,
+              "label": "2"
+            },
+            {
+              "value": 3.0,
+              "label": "3"
+            }
+          ],
+          "refs": [],
+          "line": {
+            "points": [
+              {
+                "at": "2026-03-02",
+                "value": 3.0
+              },
+              {
+                "at": "2026-03-09",
+                "value": 2.0
+              }
+            ]
+          }
+        }
+      ],
+      "figuresLabel": "Show the figures"
+    },
+    {
+      "kind": "bars",
+      "title": "What the loop did",
+      "note": "Each bar counts pull requests, not actions, since 24 Feb 2026: one the loop left on three passes is one under Left. 7 pull requests in all, and one can be under more than one bar.",
+      "empty": "The loop has recorded no action yet.",
+      "rows": [
+        {
+          "label": "Merged",
+          "value": 4,
+          "text": "4",
+          "share": 1.0,
+          "tone": "ok"
+        },
+        {
+          "label": "Handed to you",
+          "value": 2,
+          "text": "2",
+          "share": 0.5,
+          "tone": "bad"
+        },
+        {
+          "label": "Closed",
+          "value": 1,
+          "text": "1",
+          "share": 0.25,
+          "tone": "warn"
+        },
+        {
+          "label": "Left",
+          "value": 1,
+          "text": "1",
+          "share": 0.25
+        },
+        {
+          "label": "Checks rerun",
+          "value": 1,
+          "text": "1",
+          "share": 0.25,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "kind": "bars",
+      "title": "Time to merge",
+      "note": "From opened to merged, for the 7 pull requests merged since 24 Feb 2026. Half were merged within 3 h. One that opened and merged between two reads was never seen, so the quickest are undercounted.",
+      "empty": "No pull request has been merged since this app first read GitHub.",
+      "rows": [
+        {
+          "label": "Under 15 minutes",
+          "value": 1,
+          "text": "1",
+          "share": 0.5
+        },
+        {
+          "label": "15 minutes to 1 hour",
+          "value": 1,
+          "text": "1",
+          "share": 0.5
+        },
+        {
+          "label": "1 to 6 hours",
+          "value": 2,
+          "text": "2",
+          "share": 1.0
+        },
+        {
+          "label": "6 to 24 hours",
+          "value": 1,
+          "text": "1",
+          "share": 0.5
+        },
+        {
+          "label": "1 to 3 days",
+          "value": 1,
+          "text": "1",
+          "share": 0.5
+        },
+        {
+          "label": "3 to 7 days",
+          "value": 0,
+          "text": "0",
+          "share": 0.0
+        },
+        {
+          "label": "7 days or more",
+          "value": 1,
+          "text": "1",
+          "share": 0.5
+        }
+      ]
+    },
+    {
+      "kind": "bars",
+      "title": "Busiest repositories",
+      "note": "Every repository with a pull request seen since 24 Feb 2026: open, merged and closed alike.",
+      "empty": "No pull request has been seen yet.",
+      "rows": [
+        {
+          "label": "example/widgets",
+          "value": 5,
+          "text": "5",
+          "share": 1.0
+        },
+        {
+          "label": "example/gadgets",
+          "value": 3,
+          "text": "3",
+          "share": 0.6
+        },
+        {
+          "label": "example/sprockets",
+          "value": 3,
+          "text": "3",
+          "share": 0.6
+        }
+      ]
+    },
+    {
+      "kind": "trend",
+      "title": "Open backlog over time",
+      "note": "Pull requests open at the end of each week, Sunday night, worked out from when each was opened and closed. It starts at 24 Feb 2026, when this app first read GitHub: one closed before then was never stored, so an earlier count would be too low.",
+      "empty": "No week has ended since this app first read GitHub.",
+      "panels": [
+        {
+          "title": "",
+          "sentence": "3 open at the end of last week, against 2 the week before.",
+          "tone": "plain",
+          "emptyText": "No week has ended since this app first read GitHub.",
+          "points": [
+            {
+              "at": "2026-03-01",
+              "value": 1.0,
+              "label": "Week ending 1 Mar 2026 \u00b7 1 open"
+            },
+            {
+              "at": "2026-03-08",
+              "value": 2.0,
+              "label": "Week ending 8 Mar 2026 \u00b7 2 open"
+            },
+            {
+              "at": "2026-03-15",
+              "value": 3.0,
+              "label": "Week ending 15 Mar 2026 \u00b7 3 open"
+            }
+          ],
+          "ticks": [
+            {
+              "value": 1.0,
+              "label": "1"
+            },
+            {
+              "value": 2.0,
+              "label": "2"
+            },
+            {
+              "value": 3.0,
+              "label": "3"
+            }
+          ],
+          "refs": [],
+          "line": {
+            "points": [
+              {
+                "at": "2026-03-01",
+                "value": 1.0
+              },
+              {
+                "at": "2026-03-08",
+                "value": 2.0
+              },
+              {
+                "at": "2026-03-15",
+                "value": 3.0
+              }
+            ]
+          }
+        }
+      ],
+      "figuresLabel": "Show the figures"
+    }
+  ]
+}
