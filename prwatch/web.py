@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from fieldkit import design, guard, mail, metrics, pages, runs, scheduler
 from fieldkit.db import DB, matches_fingerprint
 
-from . import opener, phone, sweep
+from . import opener, phone, reports, sweep
 from .config import Settings
 from .db import open_db
 from .lessons import biting, lesson_blocks, lessons_matching
@@ -89,6 +89,7 @@ TABS = [
     ("news", "Newsletters", "/newsletters"),
     ("lessons", "Lessons", "/lessons"),
     ("recs", "Recommendations", "/recommendations"),
+    ("reports", "Reports", "/reports"),
     ("runs", "Runs", "/runs"),
 ]
 
@@ -291,6 +292,18 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             f={"repo": repo, "package": package, "did": did, "q": q.strip()},
             actions=[(a, a.capitalize()) for a in ACTIONS],
         )
+
+    reports.mount(
+        app,
+        tpl,
+        db,
+        s.common.timezone,
+        context=lambda _request: {
+            "nav": "reports",
+            "version": s.common.version,
+            "counts": counts(),
+        },
+    )
 
     def runs_context(_request: Request) -> dict:
         """The Runs page's own panel: the loop's passes, before the app's own reads."""
