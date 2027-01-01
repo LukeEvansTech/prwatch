@@ -176,9 +176,14 @@ def test_a_first_read_on_the_stroke_of_monday_saw_no_sunday_night(blank):
 
 def test_an_account_read_with_nothing_open_still_starts_the_count(blank):
     _, db = blank
-    read(db, BEGAN)
-    read(db, "2026-03-18 11:45:00")
-    assert points(section(blank, "Merged each week")) == [("2026-03-02", 0.0), ("2026-03-09", 0.0)]
+    for started in (BEGAN, "2026-03-03 09:00:00", "2026-03-15 23:50:00", "2026-03-18 11:45:00"):
+        read(db, started)
+    one = section(blank, "Merged each week")
+    assert points(one) == [("2026-03-02", 0.0), ("2026-03-09", 0.0)]
+    # each week was read, so a week at nought is a quiet week, and the two are compared
+    assert one["panels"][0]["sentence"] == (
+        "No pull requests in the last whole week, against 0 in the week before."
+    )
     assert [n for _, n in points(section(blank, "Open backlog over time"))] == [0.0, 0.0, 0.0]
 
 
@@ -200,6 +205,13 @@ def test_the_weeks_stop_at_the_last_read_of_github(seeded):
     read(db, "2026-03-17 09:00:00", error="TimeoutError")  # a week of failed reads is not quiet
     merged, backlog = section(seeded, "Merged each week"), section(seeded, "Open backlog over time")
     assert points(merged) == [("2026-03-02", 3.0)]
+    # no read between 24 Feb and 10 Mar: what merged then was dated afterwards, and one that
+    # came and went in that week was never seen
+    (panel,) = merged["panels"]
+    assert panel["points"][0]["label"] == "Week of 2 Mar 2026 · 3 pull requests · GitHub not read"
+    assert panel["sentence"] == (
+        "GitHub was not read in 1 of these weeks, so the weeks are not compared."
+    )
     assert points(backlog) == [("2026-03-01", 1.0), ("2026-03-08", 2.0)]
     said = " GitHub was last read on 10 Mar 2026: later weeks are not drawn."
     assert merged["note"].endswith(said) and backlog["note"].endswith(said)
