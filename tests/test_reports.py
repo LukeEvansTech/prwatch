@@ -223,6 +223,21 @@ def test_the_weeks_stop_at_the_last_read_of_github(seeded):
     )
 
 
+def test_a_read_is_in_the_week_of_the_apps_zone(blank, monkeypatch):
+    monkeypatch.setenv("PRWATCH_TZ", "Europe/London")
+    db = blank[1]
+    env = (config.load(), db)
+    # 23:30 on Sunday in UTC is Monday in a London summer: the read is in the week it starts
+    for started in ("2026-05-20 09:00:00", "2026-05-31 23:30:00", "2026-06-10 11:00:00"):
+        read(db, started)
+    now = dt.datetime(2026, 6, 10, 12, tzinfo=dt.timezone.utc)
+    (panel,) = section(env, "Merged each week", now)["panels"]
+    assert [p["label"] for p in panel["points"]] == [
+        "Week of 25 May 2026 · 0 pull requests · GitHub not read",
+        "Week of 1 Jun 2026 · 0 pull requests",
+    ]
+
+
 def test_past_its_span_the_backlog_says_how_far_back_it_goes(blank):
     read(blank[1], "2025-01-01 09:00:00")
     read(blank[1], "2026-03-18 11:45:00")
@@ -270,6 +285,8 @@ def test_a_time_that_cannot_be_read_is_no_length(blank):
         (2, "2026-03-03T09:00:00Z", "2026-03-02T09:00:00Z"),  # ends before it starts
     ):
         pr(db, W, number, "Change", "someone", created, state="merged", closed_at=closed)
+    db.run("UPDATE prs SET first_seen = ?", BEGAN)  # both merged since the first read
+    assert section(blank, "The loop against you")["items"][0]["value"] == "2"
     one = section(blank, "Time to merge")
     assert one["rows"] == [] and "note" not in one
 

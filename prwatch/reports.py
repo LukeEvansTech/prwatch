@@ -76,8 +76,8 @@ def against(con: sqlite3.Connection, since: str, floor: str) -> dict[str, Any]:
             ("Merged another way", other, share(other, merged)),
         ]
         said = (
-            " Another way is a person or a bot's own auto-merge: the loop recorded no merge and"
-            " no hand-over."
+            " Another way means no merge or hand-over of the loop's is on record: a person, a"
+            " bot's own auto-merge, or a record of the loop's not read yet."
         )
     return fk.stats(
         "The loop against you",
@@ -128,14 +128,12 @@ def merged_weekly(
     # A week with no good read was not watched: a pull request that came and went in it was
     # never seen, so its count is too low and it is no week to compare. With no run in the
     # ledger at all (a database older than it) nothing is known either way.
-    read = {
-        r["week"]
-        for r in con.execute(
-            "SELECT DISTINCT date(started, '-6 days', 'weekday 1') week FROM runs"  # nosec B608
-            f" WHERE {DELIVERED} AND started >= ?",
-            (f"{back:%Y-%m-%d %H:%M:%S}",),
-        )
-    }
+    reads = con.execute(
+        f"SELECT started FROM runs WHERE {DELIVERED} AND started >= ?",  # nosec B608
+        (f"{back:%Y-%m-%d %H:%M:%S}",),
+    )
+    zone = ZoneInfo(tz)  # the week a read is in is the app's week, as the chart's weeks are
+    read = {week_of(at, zone).isoformat() for r in reads if (at := pages.moment(r["started"]))}
     for panel in one["panels"] if read else ():
         unread = [p for p in panel["points"] if p["at"] not in read]
         for point in unread:
